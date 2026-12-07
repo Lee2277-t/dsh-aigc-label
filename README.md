@@ -95,4 +95,4 @@ extensions: [.docx, .xlsx, .pptx]
 
 ## 许可
 
-AGPL-3.0-only。
+MIT。
