@@ -32,6 +32,9 @@ jobs:
       - name: behavior tests
         shell: pwsh
         run: node tests/behavior.test.mjs
+      - name: install PyYAML (action.yml validation)
+        shell: pwsh
+        run: python -m pip install --quiet --disable-pip-version-check pyyaml
       - name: action.yml is valid YAML
         shell: python
         run: |
