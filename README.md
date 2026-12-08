@@ -262,6 +262,9 @@ Action 不需要 `npm install`：CLI 只依赖 Node 内置模块，GitHub 托管
 node examples/make-samples.mjs
 ```
 
+`labeled-deck.pptx` 里的 `ContentProducer` 是占位值（`123456789012345678901234567`），
+**不是真实接入编码**；真正打标时必须换成你接入单里的 27 位编码。
+
 实跑（退出码 1，因为有一份没有标识）：
 
 ```
