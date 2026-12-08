@@ -35,6 +35,7 @@ import {
   stampFiles,
   writeZip,
 } from '../lib/core.js'
+import { auditPath, formatAuditReport } from '../lib/audit.js'
 
 const CLI = fileURLToPath(new URL('../cli.mjs', import.meta.url))
 const ACTION_OUTPUTS = fileURLToPath(new URL('../scripts/action-outputs.mjs', import.meta.url))
@@ -94,13 +95,13 @@ function intProp(name, value, pid) {
   return `<property fmtid="${FMTID}" pid="${pid}" name="${name}"><vt:i4>${value}</vt:i4></property>`
 }
 
-function buildPackage({ customProperties, includeCustomPart = true, includeContentTypes = true } = {}) {
-  const entries = []
-  if (includeContentTypes) entries.push({ name: '[Content_Types].xml', data: Buffer.from(CONTENT_TYPES_XML) })
-  entries.push({ name: '_rels/.rels', data: Buffer.from(RELS_XML) })
-  if (includeCustomPart) entries.push({ name: CUSTOM_PART, data: Buffer.from(customProperties ?? customXml([])) })
-  entries.push({ name: 'word/document.xml', data: Buffer.from(DOCUMENT_XML) })
-  return writeZip(entries)
+function buildPackage({ customProperties, includeCustomPart = true, includeContentTypes = true, parts = {} } = {}) {
+  const entries = {}
+  if (includeContentTypes) entries['[Content_Types].xml'] = CONTENT_TYPES_XML
+  entries['_rels/.rels'] = RELS_XML
+  if (includeCustomPart) entries[CUSTOM_PART] = customProperties ?? customXml([])
+  entries['word/document.xml'] = DOCUMENT_XML
+  return writeZip(Object.entries({ ...entries, ...parts }).map(([name, data]) => ({ name, data: Buffer.from(data) })))
 }
 
 function writeFixture(dir, name, options) {
@@ -733,5 +734,314 @@ describe('composite Action：JSON 报告 → outputs', () => {
     const wrong = runOutputs(notReport)
     assert.equal(wrong.status, 2)
     assert.match(wrong.stderr, /不是 aigc_label_check 报告/)
+  })
+})
+
+// ---------------------------------------------------------------- OOXML 体检
+
+const authorPart = { 'docProps/core.xml': '<cp:coreProperties><dc:creator>张三</dc:creator></cp:coreProperties>' }
+
+function auditedFixture(dir, name, parts = {}) {
+  return writeFixture(dir, name, { customProperties: customXml([aigcProp(completePayload())]), parts })
+}
+
+describe('audit：合规规则与证据', () => {
+  for (const [label, status, missing] of [
+    [undefined, 'missing', ['Label', 'ContentProducer', 'ProduceID']],
+    ['{"Label":"1"}', 'incomplete', ['ContentProducer', 'ProduceID']],
+    ['{bad', 'incomplete', ['(不是合法 JSON)']],
+    ['null', 'incomplete', ['Label', 'ContentProducer', 'ProduceID']],
+    ['[1]', 'incomplete', ['Label', 'ContentProducer', 'ProduceID']],
+  ]) {
+    test(`AIGC-001：${label ?? '没有标签'} → ${status}`, () => {
+      const dir = caseDir('audit-label')
+      const file = writeFixture(dir, 'test.docx', { customProperties: customXml(label ? [aigcProp(label)] : []) })
+      const [row] = auditPath(file).files
+      assert.deepEqual(row.aigc, {
+        status, missing, parsed: label?.startsWith('{"') ? { Label: '1' } : null,
+        reason: status === 'missing' ? 'custom.xml 里没有 AIGC 属性' : null,
+      })
+      assert.deepEqual(row.findings.map(({ id, evidence }) => ({ id, evidence })), [
+        { id: 'AIGC-001', evidence: { status, missing, reason: row.aigc.reason } },
+      ])
+      assert.equal(checkPath(file).files[0].status, status)
+    })
+  }
+
+  test('AIGC-002：ZIP 缺清单时停止继续扫描，包括 .docm 的宏规则', () => {
+    const dir = caseDir('audit-broken')
+    const file = writeFixture(dir, 'damaged.docm', { includeContentTypes: false, parts: authorPart })
+    const report = auditPath(file)
+    const [row] = report.files
+    assert.equal(row.status, 'broken')
+    assert.deepEqual(row.findings.map(({ id }) => id), ['AIGC-002'])
+    assert.match(row.findings[0].evidence.reason, /\[Content_Types\]\.xml/)
+    assert.equal(report.counts.error, 1)
+  })
+
+  for (const [id, name, parts, evidence] of [
+    ['META-001', 'a.docx', {
+      'docProps/core.xml': Buffer.from(`\ufeff<cp:coreProperties><dc:creator><![CDATA[张 & 三]]></dc:creator><cp:lastModifiedBy>${'𠮷'.repeat(81)}</cp:lastModifiedBy></cp:coreProperties>`, 'utf16le'),
+    }, { fields: { 'dc:creator': '张 & 三', 'cp:lastModifiedBy': '𠮷'.repeat(80) } }],
+    ['META-002', 'a.docx', {
+      'docProps/app.xml': '<Properties><Company>测试公司</Company><Manager>李四</Manager></Properties>',
+    }, { fields: { Company: '测试公司', Manager: '李四' } }],
+    ['META-003', 'a.docx', {
+      [CUSTOM_PART]: customXml([aigcProp(completePayload()), textProp('Customer', '保密值不可出现', 3), intProp('Code', 42, 4)]),
+    }, { properties: [{ name: 'Customer', type: 'lpwstr' }, { name: 'Code', type: 'i4' }] }],
+    ['META-004', 'a.docx', { 'docProps/thumbnail.jpeg': 'synthetic thumbnail' }, { parts: ['docProps/thumbnail.jpeg'] }],
+    ['REV-001', 'a.docx', {
+      'word/document.xml': '<w:document><w:ins w:id="1"/><w:del/><w:moveFrom/><w:rPrChange/><w:pPrChange/><w:tblPrChange/><!-- <w:moveTo/> --></w:document>',
+    }, { markers: ['w:del', 'w:ins', 'w:moveFrom', 'w:pPrChange', 'w:rPrChange', 'w:tblPrChange'], parts: [] }],
+    ['REV-001', 'a.xlsx', {
+      'xl/revisions/revisionLog1.xml': '<revisions/>',
+    }, { markers: [], parts: ['xl/revisions/revisionLog1.xml'] }],
+    ['CMT-001', 'a.docx', {
+      'word/comments.xml': `<w:comments><w:comment w:author="李四"/><w:comment author='张三'/><w:comment w:author="李四"/></w:comments>`,
+    }, { parts: ['word/comments.xml'], authors: ['张三', '李四'] }],
+    ['CMT-001', 'a.xlsx', {
+      'xl/threadedComments/threadedComment1.xml': '<ThreadedComments/>',
+      'xl/comments1.xml': '<comments><authors><author>甲</author></authors></comments>',
+    }, { parts: ['xl/comments1.xml', 'xl/threadedComments/threadedComment1.xml'], authors: ['甲'] }],
+    ['CMT-001', 'a.pptx', {
+      'ppt/comments/comment1.xml': '<p:cmLst><p:cm author="吴五"/></p:cmLst>',
+    }, { parts: ['ppt/comments/comment1.xml'], authors: ['吴五'] }],
+    ['HID-001', 'a.xlsx', {
+      'xl/workbook.xml': `<workbook><sheets><sheet name="首页"/><sheet state = 'hidden' name='内部 &amp; 项目'/><sheet name="台账" state="veryHidden"/></sheets></workbook>`,
+    }, { sheets: [{ name: '内部 & 项目', state: 'hidden' }, { name: '台账', state: 'veryHidden' }] }],
+    ['HID-002', 'a.pptx', {
+      'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId show="0" r:id="rId1"/><p:sldId id="2"/></p:sldIdLst></p:presentation>',
+      'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="rId1" Target="slides/slide1.xml"/></Relationships>',
+      'ppt/slides/slide1.xml': '<p:sld show="0"/>',
+      'ppt/slides/slide2.xml': '<p:sld show="false"/>',
+      'ppt/slides/slide3.xml': '<p:sld show="1"/>',
+    }, { count: 2 }],
+    ['LNK-001', 'a.xlsx', {
+      'xl/externalLinks/externalLink1.xml': '<externalLink/>',
+      'xl/_rels/workbook.xml.rels': `<Relationships><Relationship Target='https://name:password@example.invalid:9443/private?token=SECRET#section' Type='hyperlink' TargetMode='External'/>` +
+        '<Relationship Type="template" TargetMode="External" Target="file:///C:/secret/template"/>' +
+        '<Relationship Target="local.xml"/></Relationships>',
+    }, { parts: ['xl/externalLinks/externalLink1.xml'], relationships: [
+      { part: 'xl/_rels/workbook.xml.rels', type: 'hyperlink', target: 'https://example.invalid' },
+      { part: 'xl/_rels/workbook.xml.rels', type: 'template', target: 'file:' },
+    ] }],
+    ['MACRO-001', 'a.pptx', { 'ppt/vbaProject.bin': Buffer.from([0, 1, 2]) }, { parts: ['ppt/vbaProject.bin'], extension: null }],
+    ['MACRO-001', 'a.xlsx', {
+      '[Content_Types].xml': '<Types><Override ContentType="application/vnd.ms-excel.sheet.macroEnabled.main+xml"/></Types>',
+    }, { parts: ['[Content_Types].xml'], extension: null }],
+    ['EMB-001', 'a.docx', {
+      'word/embeddings/item.bin': 'object', 'word/oleObject1.bin': 'object',
+    }, { parts: ['word/embeddings/item.bin', 'word/oleObject1.bin'] }],
+    ['SIG-001', 'a.docx', { '_xmlsignatures/sig1.xml': '<Signature/>' }, { parts: ['_xmlsignatures/sig1.xml'] }],
+  ]) {
+    test(`${id}：${Object.keys(parts)[0]}`, () => {
+      const file = auditedFixture(caseDir('audit-detect'), name, parts)
+      const report = auditPath(file)
+      assert.deepEqual(report.files[0].findings.map((hit) => hit.id), [id])
+      assert.deepEqual(report.files[0].findings[0].evidence, evidence)
+      const rendered = formatAuditReport(report, 'json')
+      assert.doesNotMatch(rendered, /保密值不可出现|password|\/private|token=SECRET|C:\/secret/)
+      if (id === 'META-001') assert.match(report.files[0].findings[0].detail, /dc:creator=张 & 三/)
+    })
+  }
+
+  test('MACRO-001：目录递归纳入 .docm/.xlsm/.pptm，扩展名单独作为证据', () => {
+    const dir = caseDir('audit-macro-ext')
+    const nested = path.join(dir, 'nested')
+    fs.mkdirSync(nested)
+    for (const extension of ['.docm', '.xlsm', '.pptm']) auditedFixture(nested, `enabled${extension.toUpperCase()}`)
+    const report = auditPath(dir)
+    assert.equal(report.byRule['MACRO-001'], 3)
+    assert.deepEqual(report.files.map(({ findings: [hit] }) => hit.evidence.extension), ['.docm', '.pptm', '.xlsm'])
+    assert.match(report.files[0].findings[0].detail, /扩展名本身表明可执行内容/)
+  })
+
+  test('完整标识、空作者与无泄漏部件的文件零误报，并保持字节一致', () => {
+    const file = auditedFixture(caseDir('audit-clean'), 'clean.docx', {
+      'docProps/core.xml': '<cp:coreProperties><dc:creator>  </dc:creator><cp:lastModifiedBy/></cp:coreProperties>',
+      'docProps/app.xml': '<Properties><Application>Word</Application></Properties>',
+    })
+    const before = fs.readFileSync(file)
+    const report = auditPath(file)
+    assert.equal(report.ok, true)
+    assert.deepEqual(report.counts, { files: 1, clean: 1, error: 0, warn: 0, info: 0 })
+    assert.deepEqual(report.files[0].findings, [])
+    assert.deepEqual(fs.readFileSync(file), before)
+  })
+
+  test('目录、各种计数和规则目录稳定；每个文件只归入最高级别', () => {
+    const dir = caseDir('audit-counts')
+    auditedFixture(dir, 'a.docx', { ...authorPart, 'docProps/app.xml': '<Properties><Company>公司</Company></Properties>' })
+    auditedFixture(dir, 'b.docx', { ...authorPart, '_xmlsignatures/sig1.xml': '<Signature/>' })
+    writeFixture(dir, 'c.docx', { parts: authorPart })
+    auditedFixture(dir, 'd.docx')
+    auditedFixture(dir, 'e.docx', { 'docProps/thumbnail.png': 'thumbnail' })
+    const { generatedAt, ...report } = auditPath(dir)
+    const { generatedAt: _next, ...again } = auditPath(dir)
+    assert.deepEqual(report, again)
+    assert.match(generatedAt, /^\d{4}-\d\d-\d\dT/)
+    assert.equal(report.schemaVersion, 'audit-1')
+    assert.equal(report.tool, 'aigc_label_audit')
+    assert.equal(report.mode, 'directory')
+    assert.equal(report.ok, false)
+    assert.deepEqual(report.counts, { files: 5, clean: 1, error: 1, warn: 2, info: 1 })
+    assert.deepEqual(report.bySeverity, { error: 1, warn: 4, info: 2 })
+    assert.deepEqual(report.byRule, { 'META-001': 3, 'META-002': 1, 'SIG-001': 1, 'AIGC-001': 1, 'META-004': 1 })
+    assert.deepEqual(Object.fromEntries(report.rules.map(({ id, severity }) => [id, severity])), {
+      'AIGC-001': 'error', 'AIGC-002': 'error', 'META-001': 'warn', 'META-002': 'warn', 'META-003': 'info',
+      'META-004': 'info', 'REV-001': 'warn', 'CMT-001': 'warn', 'HID-001': 'warn', 'HID-002': 'info',
+      'LNK-001': 'warn', 'MACRO-001': 'warn', 'EMB-001': 'warn', 'SIG-001': 'info',
+    })
+  })
+})
+
+describe('CLI：audit 报告与门槛', () => {
+  test('默认 text 含摘要、符号明细与修法；JSON 输出支持单件', () => {
+    const file = auditedFixture(caseDir('audit-text'), 'authored.docx', authorPart)
+    const text = runCli(['audit', file])
+    assert.equal(text.status, 0, text.stderr)
+    assert.match(text.stdout, /^aigc_label_audit /)
+    assert.match(text.stdout, /只有 warn 1 · 只有 info 0 · 读不了 0/)
+    assert.match(text.stdout, /! META-001 作者信息：dc:creator=张三/)
+    assert.match(text.stdout.trimEnd().split('\n').at(-1), /OOXML 部件.+修法/)
+    const json = runCli(['audit', file, '--report=json'])
+    assert.equal(json.status, 0, json.stderr)
+    assert.equal(JSON.parse(json.stdout).files[0].path, 'authored.docx')
+  })
+
+  test('md stdout、md 路径、json 路径与额外 JSON 都可用', () => {
+    const dir = caseDir('audit-formats')
+    const file = auditedFixture(dir, 'authored.docx', { 'docProps/core.xml': '<dc:creator>&lt;br&gt; | 张三</dc:creator>' })
+    const markdown = path.join(dir, 'result.md')
+    const sidecar = path.join(dir, 'sidecar.json')
+    const json = path.join(dir, 'result.json')
+    const stdout = runCli(['audit', file, '--report', 'md', '--report-json', sidecar])
+    assert.equal(stdout.status, 0, stdout.stderr)
+    assert.match(stdout.stdout, /^# OOXML 文档合规体检报告/m)
+    assert.match(stdout.stdout, /^\| warn \| 1 \| 1 \|$/m)
+    assert.match(stdout.stdout, /## 规则命中/)
+    assert.match(stdout.stdout, /^- \[warn\] META-001 作者信息：dc:creator=&lt;br&gt; \| 张三$/m)
+    assert.match(stdout.stdout, /## 边界声明/)
+    const fromFile = runCli(['audit', file, '--report', markdown])
+    assert.equal(fromFile.status, 0, fromFile.stderr)
+    assert.match(fromFile.stdout, /^aigc_label_audit /)
+    assert.match(fs.readFileSync(markdown, 'utf8'), /## 逐文件明细/)
+    assert.equal(runCli(['audit', file, '--report', json]).status, 0)
+    assert.deepEqual(JSON.parse(fs.readFileSync(json)).byRule, JSON.parse(fs.readFileSync(sidecar)).byRule)
+  })
+
+  for (const [flags, failOn, status] of [
+    [['--fail-on', 'error'], 'error', 0],
+    [['--fail-on', 'warn'], 'warn', 1],
+    [['--fail-on', 'info'], 'info', 1],
+    [['--fail-on', 'never'], 'never', 0],
+    [['--fail-on', 'never', '--strict'], 'warn', 1],
+    [['--strict'], 'warn', 1],
+  ]) {
+    test(`${flags.join(' ')} → 退出 ${status}`, () => {
+      const file = auditedFixture(caseDir('audit-threshold'), 'warn.docx', authorPart)
+      const res = runCli(['audit', file, '--report', 'json', ...flags])
+      assert.equal(res.status, status, res.stderr)
+      const report = JSON.parse(res.stdout)
+      assert.equal(report.failOn, failOn)
+      assert.equal(report.ok, status === 0)
+    })
+  }
+
+  test('--min-severity 只裁剪逐文件明细，级别计数、规则计数和门槛仍用全量', () => {
+    const file = auditedFixture(caseDir('audit-min'), 'warn.docx', { ...authorPart, '_xmlsignatures/sig1.xml': '<Signature/>' })
+    const res = runCli(['audit', file, '--fail-on', 'warn', '--min-severity', 'error', '--report', 'json'])
+    assert.equal(res.status, 1, res.stderr)
+    const report = JSON.parse(res.stdout)
+    assert.deepEqual(report.files[0].findings, [])
+    assert.deepEqual(report.byRule, { 'META-001': 1, 'SIG-001': 1 })
+    assert.deepEqual(report.bySeverity, { error: 0, warn: 1, info: 1 })
+    assert.equal(report.counts.warn, 1)
+    assert.equal(report.counts.clean, 0)
+    assert.equal(report.ok, false)
+  })
+
+  test('只有 info 时通过 warn 门槛，在 info 门槛失败', () => {
+    const file = auditedFixture(caseDir('audit-info'), 'signed.docx', { '_xmlsignatures/sig1.xml': '<Signature/>' })
+    const warn = runCli(['audit', file, '--fail-on', 'warn'])
+    assert.equal(warn.status, 0, warn.stderr)
+    assert.match(warn.stdout, /i SIG-001/)
+    const info = runCli(['audit', file, '--fail-on', 'info'])
+    assert.equal(info.status, 1, info.stderr)
+    assert.match(info.stdout, /结论：未通过/)
+  })
+
+  test('--rules 白名单与 --ignore 黑名单，忽略优先且不改变标签状态', () => {
+    const file = writeFixture(caseDir('audit-rules'), 'unlabeled.docx', {
+      parts: { ...authorPart, 'word/comments.xml': '<w:comments/>' },
+    })
+    const res = runCli(['audit', file, '--report', 'json', '--rules', 'META-001, CMT-001', '--ignore', 'CMT-001'])
+    assert.equal(res.status, 0, res.stderr)
+    const report = JSON.parse(res.stdout)
+    assert.deepEqual(report.byRule, { 'META-001': 1 })
+    assert.equal(report.files[0].status, 'missing')
+    assert.equal(report.rules.length, 14)
+  })
+
+  for (const flags of [['--rules', 'NO-001'], ['--ignore=NO-001'], ['--unknown=1'], ['--bogus'], ['--fail-on', 'highest'], ['--min-severity', 'never']]) {
+    test(`${flags.join(' ')} → 用法错误 2`, () => {
+      const file = auditedFixture(caseDir('audit-usage'), 'clean.docx')
+      const res = runCli(['audit', file, ...flags, '--no-fail'])
+      assert.equal(res.status, 2, res.stderr)
+      assert.match(res.stderr, /^ERROR: /)
+    })
+  }
+
+  test('路径不存在、扩展名不支持或目录为空都退出 2', () => {
+    const dir = caseDir('audit-paths')
+    const wrong = auditedFixture(dir, 'other.zip')
+    for (const target of [dir, wrong, path.join(dir, 'missing.docx')]) {
+      assert.equal(runCli(['audit', target]).status, 2)
+    }
+  })
+
+  test('--no-fail 只影响退出码，JSON 与 text 仍显示未通过', () => {
+    const file = writeFixture(caseDir('audit-nofail'), 'unlabeled.docx')
+    const json = runCli(['audit', file, '--report', 'json', '--no-fail'])
+    assert.equal(json.status, 0, json.stderr)
+    assert.equal(JSON.parse(json.stdout).ok, false)
+    const text = runCli(['audit', file, '--no-fail'])
+    assert.equal(text.status, 0, text.stderr)
+    assert.match(text.stdout, /结论：未通过/)
+  })
+
+  test('报告不能写入源文件，也不能通过同 inode 的路径覆盖源文件', () => {
+    const dir = caseDir('audit-readonly')
+    const file = auditedFixture(dir, 'clean.docx')
+    const link = path.join(dir, 'alias.json')
+    const sidecar = path.join(dir, 'other.json')
+    fs.linkSync(file, link)
+    const before = fs.readFileSync(file)
+    for (const target of [file, link]) {
+      const res = runCli(['audit', dir, '--report', target, '--report-json', sidecar])
+      assert.equal(res.status, 2, res.stderr)
+      assert.match(res.stderr, /报告路径指向待扫描文件/)
+      assert.deepEqual(fs.readFileSync(file), before)
+      assert.equal(fs.existsSync(sidecar), false)
+    }
+    assert.equal(runCli(['audit', file, '--report-json', link]).status, 2)
+  })
+
+  test('Action outputs 的错误、警告、总 finding 与 ok 均取全量结果', () => {
+    const dir = caseDir('audit-action')
+    const file = writeFixture(dir, 'warn.docx', { parts: { ...authorPart, '_xmlsignatures/sig1.xml': '<Signature/>' } })
+    const githubOutput = path.join(dir, 'github-output')
+    const reportFile = path.join(dir, 'report.json')
+    const audit = runCli(['audit', file, '--report-json', reportFile, '--min-severity', 'error', '--no-fail'])
+    assert.equal(audit.status, 0, audit.stderr)
+    const res = spawnSync(process.execPath, [ACTION_OUTPUTS, reportFile], {
+      encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: githubOutput },
+    })
+    assert.equal(res.status, 0, res.stderr)
+    assert.equal(res.stdout, 'false')
+    assert.deepEqual(fs.readFileSync(githubOutput, 'utf8').trim().split('\n'), [
+      'total=1', 'complete=0', 'incomplete=0', 'missing=1', 'broken=0', 'ok=false',
+      'findings=3', 'errors=1', 'warnings=1',
+    ])
   })
 })

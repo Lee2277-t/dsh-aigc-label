@@ -7,8 +7,9 @@
 // 工具：
 //   aigc_label_check  扫目录或单个文件：哪些带标识、哪些没带、字段全不全；report: 'json' / 'md' 出机器可读或 Markdown 报告
 //   aigc_label_write  写入标识（docx / xlsx / pptx），写完读回校验
+//   aigc_label_audit  只读扫描标识和元数据等交付风险，支持 text / json / md 报告
 //
-// 核心实现在 lib/core.js（不依赖宿主，命令行 cli.mjs 与测试共用）；这里只做宿主工具注册。
+// 核心实现在 lib/（不依赖宿主，命令行 cli.mjs 与测试共用）；这里只做宿主工具注册。
 //
 // 两个刻意的取舍，都在报告里明说：
 //   1. 服务提供者编码不内置。它是接入方在备案链路里拿到的 27 位编码，一个插件内置任何一个人
@@ -21,6 +22,7 @@ import Schema from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import {
   DEFAULT_EXTENSIONS,
+  InputError,
   buildPayload,
   buildReport,
   formatCheckReport,
@@ -30,6 +32,7 @@ import {
   stampFiles,
   walk,
 } from './lib/core.js'
+import { auditPath, formatAuditReport } from './lib/audit.js'
 
 export { buildPayload }
 
@@ -44,6 +47,8 @@ export const Config = Schema.object({
   extensions: Schema.array(Schema.string())
     .default(DEFAULT_EXTENSIONS)
     .description('要处理的 OOXML 扩展名。'),
+  auditFailOn: Schema.string().default('error').description('体检判为未通过的最低级别：error、warn、info 或 never。'),
+  auditIgnore: Schema.array(Schema.string()).default([]).description('体检默认忽略的规则编号。'),
 })
 
 function registerCheck(ctx, config) {
@@ -164,7 +169,44 @@ function registerWrite(ctx, config) {
   )
 }
 
+function registerAudit(ctx, config) {
+  ctx.tools.register(
+    defineTool({
+      name: 'aigc_label_audit',
+      description:
+        'Run an offline, read-only audit of Office document packages for AIGC labels, metadata, ' +
+        'comments, revisions, hidden content, external links, macros, embedded objects and signatures.',
+      parameters: {
+        path: { type: 'string', required: true, description: 'OOXML 文件或目录，目录递归扫描。' },
+        report: { type: 'string', description: '输出格式：text（默认）、json 或 md。' },
+        failOn: { type: 'string', description: '失败阈值：error、warn、info 或 never。' },
+        minSeverity: { type: 'string', description: '列出明细的最低级别：info（默认）、warn 或 error。' },
+        rules: { type: 'string', description: '只启用指定的规则编号，逗号分隔。' },
+        ignore: { type: 'string', description: '忽略指定的规则编号，逗号分隔；提供时覆盖默认忽略清单。' },
+      },
+      output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+      async execute(args) {
+        const format = args.report ? String(args.report).toLowerCase() : 'text'
+        if (!['text', 'json', 'md'].includes(format)) return 'ERROR: report 只能是 text、json 或 md。'
+        try {
+          const report = auditPath(args.path, {
+            failOn: args.failOn ?? config.auditFailOn,
+            minSeverity: args.minSeverity,
+            rules: args.rules,
+            ignore: args.ignore ?? config.auditIgnore,
+          })
+          return formatAuditReport(report, format)
+        } catch (e) {
+          if (e instanceof InputError) return `ERROR: ${e.message}`
+          throw e
+        }
+      },
+    }),
+  )
+}
+
 export function apply(ctx, config) {
   registerCheck(ctx, config)
   registerWrite(ctx, config)
+  registerAudit(ctx, config)
 }

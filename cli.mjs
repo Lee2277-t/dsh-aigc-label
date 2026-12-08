@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// dsh-aigc-label 命令行入口：给 CI / 合规流水线用的 check 与 write。
-// 与插件里的 aigc_label_check / aigc_label_write 共用 lib/core.js，判定口径完全一致。
+// dsh-aigc-label 命令行入口：给 CI / 合规流水线用的 check、write 与 audit。
+// CLI 与插件共用 lib/ 中的判定与报告逻辑。
 //
 // 退出码：
 //   0  全部带完整标识（write：全部写入并读回一致）
 //   1  存在无标识 / 不完整 / 读不了的文件（check），或有文件写入失败（write）
+//      audit 发现达到 fail-on 阈值的问题时也返回 1
 //   2  用法错误、路径不存在、没有可处理的文件
 //
 // 用法：
@@ -30,11 +31,13 @@ import {
   stampFiles,
   walk,
 } from './lib/core.js'
+import { auditPath, formatAuditReport } from './lib/audit.js'
 
 const EXIT_OK = 0
 const EXIT_ISSUES = 1
 const EXIT_USAGE = 2
 
+const AUDIT_FLAGS = ['fail-on', 'min-severity', 'rules', 'ignore', 'strict']
 const VALUE_FLAGS = new Set(['report', 'report-json', 'producer', 'produce-id', 'label'])
 const BOOLEAN_FLAGS = new Set(['help', 'version', 'no-fail', 'dry-run'])
 
@@ -49,7 +52,7 @@ function readVersion() {
 
 function parseArgs(argv) {
   const positional = []
-  const flags = {}
+  const flags = Object.create(null)
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--') {
@@ -63,8 +66,9 @@ function parseArgs(argv) {
         continue
       }
       const key = a.slice(2)
-      if (!VALUE_FLAGS.has(key) && !BOOLEAN_FLAGS.has(key)) throw new InputError(`未知选项：--${key}`)
-      if (VALUE_FLAGS.has(key)) {
+      const isAuditFlag = positional[0] === 'audit' && AUDIT_FLAGS.includes(key)
+      if (!isAuditFlag && !VALUE_FLAGS.has(key) && !BOOLEAN_FLAGS.has(key)) throw new InputError(`未知选项：--${key}`)
+      if (VALUE_FLAGS.has(key) || (isAuditFlag && key !== 'strict')) {
         const v = argv[i + 1]
         if (v === undefined || v === '' || v.startsWith('--')) throw new InputError(`--${key} 需要一个值`)
         flags[key] = v
@@ -89,13 +93,17 @@ function printHelp() {
       '  aigc-label check <文件或目录> [--report text|json|md|<报告路径>] [--report-json <路径>] [--no-fail]',
       '  aigc-label write <文件或目录> --producer <27 位编码> [--produce-id <id>] [--label 1|2|3]',
       '                                [--dry-run] [--report text|json|md|<报告路径>] [--report-json <路径>]',
+      '  aigc-label audit <文件或目录> [--report text|json|md|<报告路径>] [--report-json <路径>]',
+      '                               [--fail-on error|warn|info|never] [--strict] [--min-severity info|warn|error]',
+      '                               [--rules META-001,CMT-001] [--ignore SIG-001] [--no-fail]',
       '',
       '选项：',
       '  --report json       把机器可读 JSON 报告打到 stdout（不再打印人读摘要）',
       '  --report md         把 Markdown 报告打到 stdout（可直接贴进合规 / 交付记录）',
       '  --report <路径>     写报告文件：.md 后缀为 Markdown，其它为 JSON；stdout 仍打印人读摘要',
       '  --report-json <路径> 额外写一份 JSON 报告（不改变 stdout 的格式），供 CI 解析计数',
-      '  --no-fail           check 发现问题也返回 0（只影响退出码，报告里 ok 仍为 false）',
+      '  --no-fail           check / audit 发现问题也返回 0（报告里的 ok 如实记录）',
+      '  --strict            audit 在 warn 及以上级别失败（默认阈值为 error）',
       '  --dry-run           write 只报告将处理的文件，不改动任何内容',
       '  --help / --version',
       '',
@@ -158,6 +166,47 @@ function cmdCheck(positional, flags) {
   if (!target) throw new InputError('check 需要一个文件或目录：aigc-label check <文件或目录> [--report json|md]')
   const report = checkPath(target, { extensions: DEFAULT_EXTENSIONS })
   emit({ report, text: formatTextReport(report), markdown: formatMarkdownReport(report), flags })
+  return report.ok || flags['no-fail'] ? EXIT_OK : EXIT_ISSUES
+}
+
+function guardAuditReportTargets(report, flags) {
+  const targets = [flags['report-json']]
+  if (flags.report && !['text', 'json', 'md'].includes(flags.report.toLowerCase())) targets.push(flags.report)
+  const inputs = report.mode === 'file' ? [report.root] : report.files.map((file) => path.join(report.root, file.path))
+  for (const target of targets.filter(Boolean)) {
+    const out = path.resolve(target)
+    const current = fs.statSync(out, { bigint: true, throwIfNoEntry: false })
+    // 报告路径也可能通过符号链接或硬链接指向扫描件。
+    const overlaps = inputs.some((file) => {
+      if (out === file) return true
+      if (!current) return false
+      const input = fs.statSync(file, { bigint: true, throwIfNoEntry: false })
+      return input?.dev === current.dev && input.ino === current.ino
+    })
+    if (overlaps) throw new InputError(`报告路径指向待扫描文件，请换一个报告路径：${out}`)
+  }
+}
+
+function cmdAudit(positional, flags) {
+  if (positional.length !== 2) throw new InputError('audit 需要一个文件或目录：aigc-label audit <文件或目录>')
+  const allowed = ['report', 'report-json', 'no-fail', ...AUDIT_FLAGS]
+  for (const [key, value] of Object.entries(flags)) {
+    if (!allowed.includes(key)) throw new InputError(`audit 未知选项：--${key}`)
+    if (key === 'strict' || key === 'no-fail') {
+      if (value !== true) throw new InputError(`--${key} 无需附带值`)
+    } else if (!value) {
+      throw new InputError(`--${key} 需要一个值`)
+    }
+  }
+  const report = auditPath(positional[1], {
+    failOn: flags['fail-on'],
+    strict: flags.strict,
+    minSeverity: flags['min-severity'],
+    rules: flags.rules,
+    ignore: flags.ignore,
+  })
+  guardAuditReportTargets(report, flags)
+  emit({ report, text: formatAuditReport(report), markdown: formatAuditReport(report, 'md'), flags })
   return report.ok || flags['no-fail'] ? EXIT_OK : EXIT_ISSUES
 }
 
@@ -225,7 +274,8 @@ function main(argv) {
   const cmd = positional[0]
   if (cmd === 'check') return cmdCheck(positional, flags)
   if (cmd === 'write') return cmdWrite(positional, flags)
-  throw new InputError(`未知子命令：${cmd}（支持 check / write）`)
+  if (cmd === 'audit') return cmdAudit(positional, flags)
+  throw new InputError(`未知子命令：${cmd}（支持 check / write / audit）`)
 }
 
 try {

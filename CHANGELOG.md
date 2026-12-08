@@ -2,6 +2,18 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。日期按 UTC 记录。
 
+## 1.3.0 — 2026-12-09
+
+### Added
+
+- `audit` CLI 和 `aigc_label_audit` 插件工具，提供 14 条只读、离线 OOXML 体检规则，输出 text、Markdown 或 `audit-1` JSON。
+- 体检失败阈值、规则白名单与豁免、严重度明细过滤，以及可复现的体检样例和行为测试。
+- composite Action 新增 `mode: audit`、`fail-on`、`strict` 和体检命中计数。
+
+### Changed
+
+- 标识检查与体检共用标签状态判定。AIGC 属性值为 JSON `null` 时报告缺失字段。
+
 ## 1.2.0 — 2026-12-08
 
 ### Added

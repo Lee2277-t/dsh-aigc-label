@@ -27,6 +27,10 @@ jobs:
           report: md
           no-fail: false
 
+      # 交付前做完整体检时，可给上面的 with 增加：
+      # mode: audit
+      # fail-on: warn   # 作者信息、批注等警告也让步骤失败
+
       - name: Show counts
         if: always()
         shell: bash

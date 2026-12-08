@@ -1,6 +1,6 @@
 # dsh-aigc-label
 
-给 Office 产物写入 / 查验 AIGC 隐式标识。
+给 Office 产物写入 / 查验 AIGC 隐式标识，并在交付前离线体检。
 
 ## 这是什么
 
@@ -10,10 +10,11 @@
 **Office 打开文件时看不见它**，但检测侧读得到。这意味着一件事：你交付了一批文档，
 它们到底带没带标识、字段全不全，光看界面是不知道的。
 
-插件提供两个工具：
+插件提供三个工具：
 
 - `aigc_label_check`：扫文件或目录，把每个 docx/xlsx/pptx 归入 `complete` / `incomplete` / `missing` / `broken`；
 - `aigc_label_write`：写入标识并读回校验，不一致就报失败。
+- `aigc_label_audit`：只读扫描标识、作者、批注、修订、隐藏项、外链、宏、嵌入对象和签名。
 
 ## 30 秒上手
 
@@ -58,6 +59,14 @@ node cli.mjs check D:\deliverables --report md    # 可直接贴进合规记录�
 报告字段、`status` 枚举与退出码规则见 [docs/report-schema.md](docs/report-schema.md)；
 版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
+**交付前体检**在仓库根目录用 Node.js 直接运行，输出 Markdown 供交付复核。
+
+```sh
+node cli.mjs audit examples/audit-samples --report md
+```
+
+默认在发现标识缺失、不完整或读包失败时退出 1。让警告也触发失败可以加 `--strict`。规则、修法和报告示例见 [docs/audit.md](docs/audit.md)。
+
 ## 在 CI 里用（GitHub Actions）
 
 仓库自带 composite Action（[action.yml](action.yml)），别的仓库里直接：
@@ -68,12 +77,15 @@ node cli.mjs check D:\deliverables --report md    # 可直接贴进合规记录�
   with:
     path: deliverables   # 文件或目录；目录递归扫 docx / xlsx / pptx
     report: md           # md（默认）或 json
+    # mode: audit        # 启用交付前体检，默认是 check
+    # fail-on: warn      # audit 模式下，警告也会使步骤失败
     # no-fail: true      # 只出报告，不让 job 变红
 ```
 
 Action 不需要 `npm install`：CLI 只依赖 Node 内置模块，GitHub 托管 runner 自带的 Node 18+
 就能跑。`report: md` 写到工作区根目录 `aigc-label-report.md` 并贴进 job 的 Step Summary；
-`report: json` 写 `aigc-label-report.json`。默认只要有一个文件 `incomplete` / `missing` /
+`report: json` 写 `aigc-label-report.json`。`mode: audit` 的两种格式都将 Markdown 贴入 Step Summary。
+默认只要有一个文件 `incomplete` / `missing` /
 `broken`，步骤就失败；`no-fail: true` 只放宽步骤结果，报告、Step Summary 和 `ok` 输出仍如实为
 `false`。完整 workflow（含 artifact 归档）见 [examples/ci-aigc-label.yml](examples/ci-aigc-label.yml)，
 inputs / outputs 全表见 [docs/action.md](docs/action.md)。
@@ -109,8 +121,9 @@ inputs / outputs 全表见 [docs/action.md](docs/action.md)。
 | 文档 | 内容 |
 | --- | --- |
 | [docs/cli.md](docs/cli.md) | 安装、插件工具、CLI 参数、`--dry-run`、配置项 |
+| [docs/audit.md](docs/audit.md) | 离线体检、规则和修法、CLI 与报告示例 |
 | [docs/report.md](docs/report.md) | JSON / Markdown 报告、退出码、`--report-json`、`--no-fail` |
-| [docs/report-schema.md](docs/report-schema.md) | 报告字段逐项说明（schema 1.1） |
+| [docs/report-schema.md](docs/report-schema.md) | 报告字段逐项说明（schema 1.1 / audit-1） |
 | [docs/action.md](docs/action.md) | GitHub Action 的 inputs / outputs / artifact |
 | [docs/limits.md](docs/limits.md) | 边界声明、两个刻意的取舍、这个工具不做什么 |
 | [docs/faq.md](docs/faq.md) | 常见问题与对应文档入口 |

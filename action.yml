@@ -1,5 +1,5 @@
 name: "AIGC Label Check"
-description: "Scan docx/xlsx/pptx for the AIGC implicit label required by GB 45438-2025, and produce a Markdown or JSON compliance report."
+description: "Check AIGC implicit labels or audit Office documents for delivery risks, with a Markdown or JSON report."
 author: "Lee2277-t"
 
 branding:
@@ -8,14 +8,23 @@ branding:
 
 inputs:
   path:
-    description: "File or directory to scan. Directories are searched recursively for .docx / .xlsx / .pptx."
+    description: "File or directory to scan recursively. Audit mode also scans .docm / .xlsm / .pptm."
     required: true
+  mode:
+    description: "check (default) for implicit labels, or audit for document delivery risks."
+    default: "check"
+  fail-on:
+    description: "Audit failure threshold: error (default), warn, info or never."
+    default: "error"
+  strict:
+    description: "Set to true in audit mode to use the warn threshold."
+    default: "false"
   report:
     description: "Report format: md (default) or json. Written to the workspace root as aigc-label-report.<format>."
     required: false
     default: "md"
   no-fail:
-    description: "Set to true to keep the step green even when files are missing or incomplete; the report, outputs and step summary still show the real result."
+    description: "Set to true to keep the step green when the check or audit fails. The report and outputs still show the real result."
     required: false
     default: "false"
 
@@ -36,8 +45,17 @@ outputs:
     description: "Files that are not readable OOXML packages."
     value: ${{ steps.check.outputs.broken }}
   ok:
-    description: "\"true\" only when no file is incomplete, missing or broken."
+    description: "\"true\" on passing the audit threshold or, in check mode, when all labels are complete."
     value: ${{ steps.check.outputs.ok }}
+  findings:
+    description: "Total number of audit findings (audit mode only)."
+    value: ${{ steps.check.outputs.findings }}
+  errors:
+    description: "Number of error findings (audit mode only)."
+    value: ${{ steps.check.outputs.errors }}
+  warnings:
+    description: "Number of warn findings (audit mode only)."
+    value: ${{ steps.check.outputs.warnings }}
 
 runs:
   using: composite
@@ -50,6 +68,9 @@ runs:
         AIGC_PATH: ${{ inputs.path }}
         AIGC_REPORT: ${{ inputs.report }}
         AIGC_NO_FAIL: ${{ inputs.no-fail }}
+        AIGC_MODE: ${{ inputs.mode }}
+        AIGC_FAIL_ON: ${{ inputs.fail-on }}
+        AIGC_STRICT: ${{ inputs.strict }}
       run: |
         set -euo pipefail
 
@@ -64,6 +85,55 @@ runs:
 
         out="$GITHUB_WORKSPACE/aigc-label-report.$fmt"
         json="$RUNNER_TEMP/aigc-label-report.json"
+
+        mode="${AIGC_MODE:-check}"
+        case "$mode" in
+          check|audit) ;;
+          *)
+            echo "::error::mode 只能是 check 或 audit（收到：$mode）"
+            exit 2
+            ;;
+        esac
+
+        if [ "$mode" = audit ]; then
+          tmp=$(mktemp -d "$RUNNER_TEMP/aigc-label.XXXXXX")
+          trap 'rm -f "$tmp/report.md" "$tmp/report.json"; rmdir "$tmp"' EXIT
+          md="$tmp/report.md"
+          json="$tmp/report.json"
+          if [ "$fmt" = md ]; then
+            md="$out"
+          else
+            json="$out"
+          fi
+          args=(audit "$AIGC_PATH" --report "$md" --report-json "$json" --fail-on "${AIGC_FAIL_ON:-error}")
+          case "${AIGC_STRICT:-false}" in
+            true) args+=(--strict) ;;
+            false) ;;
+            *)
+              echo "::error::strict 只能是 true 或 false"
+              exit 2
+              ;;
+          esac
+          if [ "${AIGC_NO_FAIL:-false}" = true ]; then args+=(--no-fail); fi
+
+          status=0
+          node "$AIGC_ACTION_PATH/cli.mjs" "${args[@]}" || status=$?
+          if [ "$status" -gt 1 ]; then exit "$status"; fi
+          if [ ! -f "$md" ] || [ ! -f "$json" ]; then exit 1; fi
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            cat "$md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          ok=$(node "$AIGC_ACTION_PATH/scripts/action-outputs.mjs" "$json")
+          echo "AIGC label report: $out"
+          if [ "$ok" != true ]; then
+            if [ "$status" -eq 1 ]; then
+              echo "::error::OOXML 文档体检未通过，详见 $out"
+            else
+              echo "::warning::no-fail=true：文档体检未通过，但按配置不使 job 失败。"
+            fi
+          fi
+          exit "$status"
+        fi
 
         if [ "$fmt" = "md" ]; then
           node "$AIGC_ACTION_PATH/cli.mjs" check "$AIGC_PATH" \

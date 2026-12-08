@@ -1,7 +1,7 @@
 # 命令行与插件工具
 
-`dsh-aigc-label` 有两个入口：DSH 插件工具（`aigc_label_check` / `aigc_label_write`）和
-命令行（`cli.mjs`）。两者共用 [`lib/core.js`](../lib/core.js) 的同一套实现，判定口径不会分叉。
+`dsh-aigc-label` 有两个入口：DSH 插件工具（`aigc_label_check` / `aigc_label_write` / `aigc_label_audit`）和
+命令行（`cli.mjs`）。两者共用 [标识检查](../lib/core.js) 与 [体检规则](../lib/audit.js)。
 
 ## 安装
 
@@ -17,25 +17,31 @@ node cli.mjs check D:\deliverables
 node cli.mjs check D:\deliverables --report md
 node cli.mjs check D:\deliverables --report report.md --report-json counts.json
 node cli.mjs write D:\deliverables --producer <27 位编码> --dry-run
+node cli.mjs audit D:\deliverables --strict --report md
 ```
 
 | 选项 | 适用 | 说明 |
 | --- | --- | --- |
-| `--report text` | `check` / `write` | 默认的人读摘要（不写文件）。 |
-| `--report json` | `check` / `write` | 机器可读 JSON 打到 stdout。 |
-| `--report md` | `check` / `write` | Markdown 打到 stdout，可直接贴进合规记录。 |
-| `--report <路径>` | `check` / `write` | 写报告文件：`.md` 为 Markdown，其它为 JSON；stdout 仍打印人读摘要。 |
-| `--report-json <路径>` | `check` / `write` | 额外写一份 JSON，不改变 stdout 的格式。 |
-| `--no-fail` | `check` | 发现问题也返回 0；报告里的 `ok` 仍为 `false`。 |
+| `--report text` | 全部 | 默认的人读摘要（不写报告文件）。 |
+| `--report json` | 全部 | 机器可读 JSON 打到 stdout。 |
+| `--report md` | 全部 | Markdown 打到 stdout，可直接贴进合规记录。 |
+| `--report <路径>` | 全部 | `.md` 写 Markdown，其它后缀写 JSON。stdout 打印人读摘要。 |
+| `--report-json <路径>` | 全部 | 额外写一份 JSON，stdout 格式照 `--report`。 |
+| `--no-fail` | `check` / `audit` | 报告判定为未通过时仍返回 0，报告照实记录。 |
 | `--dry-run` | `write` | 只报告将处理的文件，不改动任何内容。 |
 | `--producer <27 位编码>` | `write` | 必填；服务提供者编码，不填拒绝写入。 |
 | `--produce-id <id>` | `write` | 可选；指定 `ProduceID`，缺省随机 32 位。 |
 | `--label 1\|2\|3` | `write` | 可选；标识类型，默认 `1`。 |
+| `--fail-on error\|warn\|info\|never` | `audit` | 未通过的最低级别，默认 `error`。`never` 始终通过。 |
+| `--strict` | `audit` | 将失败阈值设为 `warn`。同时传入 `--fail-on` 时以 `--strict` 为准。 |
+| `--min-severity info\|warn\|error` | `audit` | 逐文件列出明细的最低级别，默认 `info`。汇总和门槛仍使用全量命中。 |
+| `--rules <规则编号列表>` | `audit` | 只启用指定规则。编号用逗号分隔，默认为全部。 |
+| `--ignore <规则编号列表>` | `audit` | 忽略指定规则。编号用逗号分隔，优先于 `--rules`。 |
 
 `cli.mjs` 只依赖 Node 内置模块，不需要 `npm install`；完整参数以 `node cli.mjs --help` 为准。
 `write` 加 `--dry-run` 只报告将处理的文件，不改动任何内容。
 
-## 两个工具
+## 三个工具
 
 ### `aigc_label_check`
 
@@ -63,6 +69,14 @@ aigc_label_write({ path, producer: "<你的 27 位编码>" })
 ```
 
 写完自动读回校验，不一致就报失败——不写「应该成功了」。
+
+### `aigc_label_audit`
+
+```js
+aigc_label_audit({ path: "D:\\deliverables", report: "md", failOn: "warn", minSeverity: "info" })
+```
+
+接受 `path`、`report`、`failOn`、`minSeverity`、`rules`、`ignore`。`rules` 和 `ignore` 是逗号分隔的规则编号。每次调用可用 `failOn` 和 `ignore` 覆盖宿主默认值。
 
 ## 示例输出
 
@@ -93,9 +107,13 @@ aigc_label_check D:\deliverables
 contentProducer: ""     # 27 位编码，不填则拒绝写入
 label: "1"              # 1=属于生成合成，2=可能为，3=疑似为
 extensions: [.docx, .xlsx, .pptx]
+auditFailOn: error
+auditIgnore: []           # 例：[SIG-001]
 ```
 
 ## 报告与退出码
 
 `--report md|json`、`--report <路径>`、`--report-json <路径>`、`--no-fail` 与退出码规则见
 [report.md](report.md)；JSON 字段逐项说明见 [report-schema.md](report-schema.md)。
+
+`audit` 的退出码为 **0** 达到通过条件或启用 `--no-fail`、**1** 有 finding 达到失败阈值、**2** 用法或输入错误。规则、过滤顺序和报告示例见 [audit.md](audit.md)。

@@ -8,6 +8,8 @@
   with:
     path: deliverables   # 文件或目录；目录递归扫 docx / xlsx / pptx
     report: md           # md（默认）或 json
+    # mode: audit        # 交付前体检
+    # strict: true       # 体检遇到 warn 或 error 即失败
     # no-fail: true      # 只出报告，不让 job 变红
 ```
 
@@ -18,14 +20,18 @@ Action 不需要 `npm install`：CLI 只依赖 Node 内置模块，GitHub 托管
 产物与判定：
 
 - `report: md`：写到 workspace 根目录 `aigc-label-report.md`，同时贴进 job 的 Step Summary；
-- `report: json`：写到 `aigc-label-report.json`；
+- `report: json`：写到 `aigc-label-report.json`。`mode: audit` 同时把 Markdown 贴进 Step Summary；
 - 默认只要有一个文件 `incomplete` / `missing` / `broken`，步骤就失败（红）；
   `no-fail: true` 只放宽步骤结果，报告、Step Summary 和 `ok` 输出仍如实为 `false`，
   日志里也会留一条 error 注解提醒未通过；合规门禁建议不要用。
+- `mode: audit` 用 `fail-on` 判定是否通过。`strict: true` 将阈值设为 `warn`。`no-fail: true` 照常产生报告与 outputs，未通过时留 warning 注解并让步骤成功。
 
 | input | 默认 | 说明 |
 | --- | --- | --- |
-| `path` | 必填 | 文件或目录；目录递归扫描 `.docx` / `.xlsx` / `.pptx`。 |
+| `path` | 必填 | 文件或目录，递归扫描 `.docx` / `.xlsx` / `.pptx`。`audit` 也扫描 `.docm` / `.xlsm` / `.pptm`。 |
+| `mode` | `check` | `check` 查隐式标识，`audit` 查交付风险。 |
+| `fail-on` | `error` | 体检失败阈值，接受 `error`、`warn`、`info`、`never`。 |
+| `strict` | `false` | `true` 时体检使用 `warn` 阈值，优先于 `fail-on`。 |
 | `report` | `md` | `md` 或 `json`，决定报告文件格式。 |
 | `no-fail` | `false` | `true` 时检查不通过也不让步骤失败。 |
 
@@ -36,9 +42,12 @@ Action 不需要 `npm install`：CLI 只依赖 Node 内置模块，GitHub 托管
 | `incomplete` | 有 AIGC 属性但 JSON 非法或缺字段。 |
 | `missing` | 没有可读的 AIGC 属性。 |
 | `broken` | 不是可读的 OOXML 包。 |
-| `ok` | 上面三类问题都为 0 时才是 `"true"`。 |
+| `ok` | `check` 在所有文件标识完整时为 `"true"`。`audit` 在没有 finding 达到失败阈值时为 `"true"`。 |
+| `findings` | 总 finding 数，仅 `audit` 模式赋值。 |
+| `errors` | `error` finding 数，仅 `audit` 模式赋值。 |
+| `warnings` | `warn` finding 数，仅 `audit` 模式赋值。 |
 
 `@v1` 跟踪最新 1.x；需要完全可复现就锁到具体版本，如 `Lee2277-t/dsh-aigc-label@v1.2.0`。
 
 报告字段与 `status` 枚举见 [report-schema.md](report-schema.md)，
-Markdown / JSON 报告样例与退出码见 [report.md](report.md)。
+标识检查样例与退出码见 [report.md](report.md)，体检规则和示例见 [audit.md](audit.md)。

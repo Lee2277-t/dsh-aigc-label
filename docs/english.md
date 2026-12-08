@@ -13,6 +13,10 @@ looking at a document whether the label is present or complete.
   that can be pasted into a compliance record.
 - `aigc_label_write` writes the label and reads it back to confirm; it never reports
   "should have worked".
+- `aigc_label_audit` checks Office packages offline for labels, metadata, comments,
+  revisions, hidden content, external links, macros, embedded objects and signatures.
+  Run `node cli.mjs audit ./deliverables --report md` or set `mode: audit` in the
+  Action for a read-only heuristic report. See [audit.md](audit.md).
 - The 27-character content-producer code is deliberately not built in: it comes from
   your own filing, and writing someone else's code would misattribute the file's
   origin. Without it the write is refused.
