@@ -62,6 +62,8 @@ jobs:
             throw 'unexpected samples counts'
           }
           Write-Host $md
+          # 上面故意让 check 以 1 退出；显式归零，避免 pwsh 把 $LASTEXITCODE 带成步骤结果。
+          exit 0
       - name: examples/samples are reproducible
         shell: pwsh
         run: |
