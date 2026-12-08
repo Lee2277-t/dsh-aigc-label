@@ -43,11 +43,8 @@ Action 不需要 `npm install`：CLI 只依赖 Node 内置模块，GitHub 托管
 | `missing` | 没有可读的 AIGC 属性。 |
 | `broken` | 不是可读的 OOXML 包。 |
 | `ok` | `check` 在所有文件标识完整时为 `"true"`。`audit` 在没有 finding 达到失败阈值时为 `"true"`。 |
-| `findings` | 总 finding 数，仅 `audit` 模式赋值。 |
-| `errors` | `error` finding 数，仅 `audit` 模式赋值。 |
-| `warnings` | `warn` finding 数，仅 `audit` 模式赋值。 |
 
-`@v1` 跟踪最新 1.x；需要完全可复现就锁到具体版本，如 `Lee2277-t/dsh-aigc-label@v1.2.0`。
+`audit` 模式下，`total / complete / incomplete / missing / broken` 按每份文件的 AIGC 标签状态归类（与 `check` 同口径），`ok` 按 `fail-on` / `strict` 阈值判定；具体 finding 计数（按级别、按规则）看 JSON 报告里的 `bySeverity` / `byRule`。`@v1` 跟踪最新 1.x；需要完全可复现就锁到具体版本，如 `Lee2277-t/dsh-aigc-label@v1.3.0`。
 
 报告字段与 `status` 枚举见 [report-schema.md](report-schema.md)，
 标识检查样例与退出码见 [report.md](report.md)，体检规则和示例见 [audit.md](audit.md)。

@@ -47,15 +47,6 @@ outputs:
   ok:
     description: "\"true\" on passing the audit threshold or, in check mode, when all labels are complete."
     value: ${{ steps.check.outputs.ok }}
-  findings:
-    description: "Total number of audit findings (audit mode only)."
-    value: ${{ steps.check.outputs.findings }}
-  errors:
-    description: "Number of error findings (audit mode only)."
-    value: ${{ steps.check.outputs.errors }}
-  warnings:
-    description: "Number of warn findings (audit mode only)."
-    value: ${{ steps.check.outputs.warnings }}
 
 runs:
   using: composite

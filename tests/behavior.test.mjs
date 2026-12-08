@@ -1027,7 +1027,7 @@ describe('CLI：audit 报告与门槛', () => {
     assert.equal(runCli(['audit', file, '--report-json', link]).status, 2)
   })
 
-  test('Action outputs 的错误、警告、总 finding 与 ok 均取全量结果', () => {
+  test('Action outputs 复用 AIGC 状态归类，ok 取全量阈值结果', () => {
     const dir = caseDir('audit-action')
     const file = writeFixture(dir, 'warn.docx', { parts: { ...authorPart, '_xmlsignatures/sig1.xml': '<Signature/>' } })
     const githubOutput = path.join(dir, 'github-output')
@@ -1041,7 +1041,6 @@ describe('CLI：audit 报告与门槛', () => {
     assert.equal(res.stdout, 'false')
     assert.deepEqual(fs.readFileSync(githubOutput, 'utf8').trim().split('\n'), [
       'total=1', 'complete=0', 'incomplete=0', 'missing=1', 'broken=0', 'ok=false',
-      'findings=3', 'errors=1', 'warnings=1',
     ])
   })
 })

@@ -44,10 +44,6 @@ const lines = ['total', 'complete', 'incomplete', 'missing', 'broken'].map(
   (key) => `${key}=${Number.isInteger(counts[key]) ? counts[key] : 0}`,
 )
 lines.push(`ok=${report.ok}`)
-if (isAudit) {
-  const { error, warn, info } = report.bySeverity
-  lines.push(`findings=${error + warn + info}`, `errors=${error}`, `warnings=${warn}`)
-}
 
 if (process.env.GITHUB_OUTPUT) {
   fs.appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join('\n')}\n`)
