@@ -10,6 +10,33 @@ permissions:
   contents: read
 
 jobs:
+  action-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: run the composite Action on examples/samples
+        id: aigc
+        uses: ./
+        with:
+          path: examples/samples
+          report: md
+          no-fail: true
+      - name: assert report and outputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${{ steps.aigc.outputs.total }}" = "2"
+          test "${{ steps.aigc.outputs.complete }}" = "1"
+          test "${{ steps.aigc.outputs.incomplete }}" = "0"
+          test "${{ steps.aigc.outputs.missing }}" = "1"
+          test "${{ steps.aigc.outputs.broken }}" = "0"
+          test "${{ steps.aigc.outputs.ok }}" = "false"
+          test -f aigc-label-report.md
+          grep -Fq '# AIGC 隐式标识检查报告' aigc-label-report.md
+          grep -Fq '| 2 | 1 | 0 | 1 | 0 |' aigc-label-report.md
+          echo "composite action ok"
+
   check:
     runs-on: windows-latest
     timeout-minutes: 10
