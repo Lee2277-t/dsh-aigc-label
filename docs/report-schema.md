@@ -1,17 +1,24 @@
-# 报告格式（report schema 1.1）
+# 报告格式（JSON schema 1.1 / Markdown）
 
 `aigc_label_check` 和 `aigc_label_write` 都能输出机器可读 JSON 报告，供 CI、合规流水线或
-自定义看板消费。两个入口共用同一套字段（实现见 [`lib/core.js`](../lib/core.js)）：
+自定义看板消费；`check` 与 `write` 也能输出给人读的 Markdown 报告。两个入口共用同一套字段与
+渲染器（实现见 [`lib/core.js`](../lib/core.js)）：
 
-| 入口 | 怎么拿 JSON |
+| 入口 | 怎么拿报告 |
 | --- | --- |
 | 插件工具 | `aigc_label_check({ path: "D:\\deliverables", report: "json" })` |
+| 插件工具 | `aigc_label_check({ path: "D:\\deliverables", report: "md" })` |
 | 命令行 | `node cli.mjs check D:\deliverables --report json`（打到 stdout） |
+| 命令行 | `node cli.mjs check D:\deliverables --report md`（打到 stdout） |
 | 命令行 | `node cli.mjs check D:\deliverables --report report.json`（写到文件，stdout 仍打印人读摘要） |
+| 命令行 | `node cli.mjs check D:\deliverables --report report.md`（按 `.md` 后缀写 Markdown） |
+| 命令行 | `node cli.mjs check D:\deliverables --report report.md --report-json report.json`（只扫一遍，两种都写） |
 | 命令行 | `node cli.mjs write D:\deliverables --producer <27 位编码> --report json` |
 
-`--report json` 时 stdout 只有 JSON，没有别的前缀，可以直接管道给 `jq` 或其它解析器。
-`--report <路径>` 时 JSON 写进文件，stdout 保留人读摘要并提示文件位置。
+`--report json` / `--report md` 时 stdout 只有对应格式，没有别的前缀，可以直接管道给 `jq`
+或写入文件。`--report <路径>` 按扩展名决定格式：`.md` 写 Markdown，其它后缀写 JSON；
+stdout 保留人读摘要并提示文件位置。`--report-json <路径>` 额外写一份 JSON，不改变 stdout
+的格式，给「人读报告 + CI 计数」同时要的场景用。
 
 ## 顶层字段（`aigc_label_check`）
 
@@ -70,6 +77,23 @@
 | `valueType` | string \| null | 属性值的 XML 类型；正常是 `"lpwstr"`。 |
 | `fields` | array \| null | 标识 JSON 的键列表（顺序同写入顺序）；解析失败为 `null`。 |
 
+## Markdown 报告
+
+`--report md` 与插件 `report: "md"` 输出同一套 Markdown 文案（`formatMarkdownReport`），
+用于贴进合规记录、交付说明或 PR 评论：
+
+- 标题、扫描路径、扫描时间、检查模式与结论（通过 / 不通过）。
+- 汇总表，一行计数：`| total | complete | incomplete | missing | broken |`。
+- 逐文件明细表：`| 文件 | 状态 | 缺失字段 | 依据 |`。与默认 text 摘要不同，Markdown 明细
+  会把 `missing` 文件也逐条列出，方便留档。
+- 判定口径与边界声明：包含「`ReservedCode1/2` 不算缺项，但**不保证检测侧认可**这份标识」。
+
+表格单元格里的 `|` 会转义为 `\|`，文件名和解析原因不会撑破表格。Markdown 是给人读的，
+**机器消费请用 JSON**：JSON 字段名是稳定契约，两者由同一个 report 对象渲染，计数不会分叉。
+
+`--report <路径>` 写文件时按扩展名判断格式（`.md` → Markdown，其它 → JSON），所以
+`--report report.json` 的既有行为不变。
+
 ## `aigc_label_write` 的报告
 
 `node cli.mjs write ... --report json` 输出：
@@ -84,6 +108,9 @@
 | `files` | array | `{ path, status: "planned" \| "written" }`。 |
 | `written` | array | `{ path, label }`，写入并读回一致的文件。 |
 | `failed` | array | `{ path, reason }`，失败原因（读回不一致、不是 OOXML 等）。 |
+
+`write --report md` 会把同一份结果渲染成 Markdown（标题、写入内容、`total / written / failed`
+汇总、逐文件状态与边界声明），适合附在交付记录里。
 
 ## 退出码（命令行）
 
@@ -209,3 +236,5 @@
 - `status` 枚举值是稳定契约（`complete` / `incomplete` / `missing` / `broken`），不要按中文文案解析。
 - 判定口径的调整会写进 `criteria` 和 README；1.1 相比 1.0 新增了「ZIP 但缺 `[Content_Types].xml`
   归为 `broken`」，此前这种文件会被误判为 `missing`。
+- 1.2.0 新增 Markdown 输出与 `--report-json`，**不改变 JSON 字段**，`schemaVersion` 仍是
+  `"1.1"`；只消费 JSON 的流水线不需要改动。

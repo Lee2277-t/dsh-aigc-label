@@ -5,7 +5,7 @@
 // 值是紧凑 JSON。Office 打开文件时它是不可见的，但检测侧读得到。
 //
 // 工具：
-//   aigc_label_check  扫目录或单个文件：哪些带标识、哪些没带、字段全不全；report: 'json' 出机器可读报告
+//   aigc_label_check  扫目录或单个文件：哪些带标识、哪些没带、字段全不全；report: 'json' / 'md' 出机器可读或 Markdown 报告
 //   aigc_label_write  写入标识（docx / xlsx / pptx），写完读回校验
 //
 // 核心实现在 lib/core.js（不依赖宿主，命令行 cli.mjs 与测试共用）；这里只做宿主工具注册。
@@ -23,7 +23,7 @@ import {
   DEFAULT_EXTENSIONS,
   buildPayload,
   buildReport,
-  formatTextReport,
+  formatCheckReport,
   formatWriteText,
   relPath,
   resolveInput,
@@ -55,7 +55,8 @@ function registerCheck(ctx, config) {
         'docProps/custom.xml AIGC property from each docx/xlsx/pptx and reports whether the label is ' +
         'present and whether its producer fields are complete. Reports what it can and cannot verify ' +
         "instead of assuming the label is valid. Pass report: 'json' for a machine-readable report " +
-        '(counts, per-file status and evidence fields).',
+        "(counts, per-file status and evidence fields), or report: 'md' for a Markdown report that " +
+        'can be pasted into a compliance record.',
       parameters: {
         path: {
           type: 'string',
@@ -64,7 +65,9 @@ function registerCheck(ctx, config) {
         },
         report: {
           type: 'string',
-          description: "输出格式：text（默认，人读摘要）或 json（机器可读报告，含总数、逐文件状态与依据字段）。",
+          description:
+            '输出格式：text（默认，人读摘要）、json（机器可读报告，含总数、逐文件状态与依据字段）' +
+            '或 md（Markdown 报告，可直接贴进合规 / 交付记录）。',
         },
       },
       output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
@@ -73,14 +76,16 @@ function registerCheck(ctx, config) {
         if (input.error) return input.error
 
         const format = args.report ? String(args.report).toLowerCase() : 'text'
-        if (format !== 'text' && format !== 'json') return 'ERROR: report 只能是 text 或 json。'
+        if (format !== 'text' && format !== 'json' && format !== 'md') {
+          return 'ERROR: report 只能是 text、json 或 md。'
+        }
 
         const exts = config.extensions ?? DEFAULT_EXTENSIONS
         const files = input.isFile ? [input.p] : walk(input.p, exts)
         if (files.length === 0) return `没找到 ${exts.join(' / ')} 文件：${input.p}`
 
         const report = buildReport({ root: input.p, isFile: input.isFile, files })
-        return format === 'json' ? JSON.stringify(report, null, 2) : formatTextReport(report)
+        return formatCheckReport(report, format)
       },
     }),
   )

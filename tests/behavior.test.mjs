@@ -4,8 +4,9 @@
 // 覆盖：
 //   · aigc_label_check 的四种结果：完整 / 有标识缺字段 / 无标识 / 非 OOXML
 //   · 写入后读回校验、重复写入不叠加、其它 part 与自定义属性不被破坏
-//   · CLI 的 --report json / --report <路径> / --no-fail 与退出码
-//   · 人读摘要与 JSON 报告的字段稳定性（防回归）
+//   · CLI 的 --report json / --report md / --report <路径> / --report-json / --no-fail 与退出码
+//   · 人读摘要、JSON 报告与 Markdown 报告的稳定性（防回归）
+//   · composite Action 的 JSON → outputs 映射脚本
 
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -23,6 +24,8 @@ import {
   buildPayload,
   checkPath,
   crc32,
+  formatCheckReport,
+  formatMarkdownReport,
   formatTextReport,
   loadPackage,
   readEntryData,
@@ -34,6 +37,7 @@ import {
 } from '../lib/core.js'
 
 const CLI = fileURLToPath(new URL('../cli.mjs', import.meta.url))
+const ACTION_OUTPUTS = fileURLToPath(new URL('../scripts/action-outputs.mjs', import.meta.url))
 const PRODUCER = '123456789012345678901234567' // 27 位
 const PRODUCE_ID = 'a'.repeat(32)
 const FMTID = '{D5CDD505-2E9C-101B-9397-08002B2CF9AE}'
@@ -538,5 +542,196 @@ describe('CLI：--report json、退出码与 --no-fail', () => {
   test('未知子命令 / 未知选项 → 退出码 2', () => {
     assert.equal(runCli(['frobnicate']).status, 2)
     assert.equal(runCli(['check', tmpRoot, '--nope']).status, 2)
+  })
+})
+
+// ---------------------------------------------------------------- Markdown 报告
+
+describe('Markdown 报告：检查结果', () => {
+  test('混合目录：标题、扫描时间、汇总表、逐文件明细与边界声明', () => {
+    const report = checkPath(writeMixedDir(caseDir('md-mixed')))
+    const md = formatMarkdownReport(report)
+
+    assert.match(md, /^# AIGC 隐式标识检查报告$/m)
+    assert.match(md, /- 扫描时间：\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)
+    assert.match(md, /- 结论：\*\*不通过\*\*（3 个文件待处理）/)
+    assert.match(md, /^\| total \| complete \| incomplete \| missing \| broken \|$/m)
+    assert.match(md, /^\| 4 \| 1 \| 1 \| 1 \| 1 \|$/m)
+    assert.match(md, /^\| 文件 \| 状态 \| 缺失字段 \| 依据 \|$/m)
+    assert.match(md, /\| incomplete\.xlsx \| incomplete（不完整） \| ContentProducer \|/)
+    assert.match(md, /\| missing\.pptx \| missing（无标识） \| Label, ContentProducer, ProduceID \|/)
+    assert.match(md, /\| broken\.docx \| broken（读不了） \| — \| 不是可读的 OOXML 包/)
+    assert.match(md, /\| complete\.docx \| complete（完整） \| — \| AIGC 属性存在（lpwstr）；字段 5 个 \|/)
+    assert.match(md, /ReservedCode1\/2/)
+    assert.match(md, /\*\*本工具不保证检测侧认可这份标识\*\*/)
+    // 与 text 摘要不同：Markdown 明细会逐条列出 missing 文件，方便合规留档。
+    for (const name of ['broken.docx', 'complete.docx', 'incomplete.xlsx', 'missing.pptx']) {
+      assert.ok(md.includes(name), `Markdown 明细缺少 ${name}`)
+    }
+  })
+
+  test('全部完整时结论为通过', () => {
+    const dir = caseDir('md-ok')
+    writeFixture(dir, 'done.docx', { customProperties: customXml([aigcProp(completePayload())]) })
+    const md = formatMarkdownReport(checkPath(dir))
+    assert.match(md, /- 结论：\*\*通过\*\*（全部文件带完整标识）/)
+    assert.match(md, /^\| 1 \| 1 \| 0 \| 0 \| 0 \|$/m)
+  })
+
+  test('单元格里的竖线被转义，表格不会被文件名 / 原因撑破', () => {
+    const report = checkPath(writeMixedDir(caseDir('md-escape')))
+    const broken = report.files.find((f) => f.status === 'broken')
+    const md = formatMarkdownReport({
+      ...report,
+      files: [{ ...broken, path: 'a|b.docx', reason: 'bad|zip', missing: [] }],
+    })
+    assert.ok(md.includes('| a\\|b.docx | broken（读不了）'))
+    assert.ok(md.includes('bad\\|zip'))
+  })
+
+  test('插件侧 formatCheckReport 与 CLI 共用同一套 md / text / json 渲染', () => {
+    const report = checkPath(writeMixedDir(caseDir('md-shared')))
+    assert.equal(formatCheckReport(report, 'md'), formatMarkdownReport(report))
+    assert.equal(formatCheckReport(report, 'text'), formatTextReport(report))
+    assert.deepEqual(JSON.parse(formatCheckReport(report, 'json')), report)
+    assert.throws(() => formatCheckReport(report, 'html'), /text、json 或 md/)
+
+    // index.js 里确实把 report 参数交给共享渲染器（不 import 宿主依赖也能校验这层接线）。
+    const source = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+    assert.match(source, /formatCheckReport\(report, format\)/)
+  })
+})
+
+describe('CLI：--report md', () => {
+  test('check --report md 输出 Markdown，退出码 1', () => {
+    const dir = writeMixedDir(caseDir('cli-md'))
+    const res = runCli(['check', dir, '--report', 'md'])
+
+    assert.equal(res.status, 1)
+    assert.equal(res.stderr.trim(), '')
+    assert.match(res.stdout, /^# AIGC 隐式标识检查报告/m)
+    assert.match(res.stdout, /^\| total \| complete \| incomplete \| missing \| broken \|$/m)
+    assert.match(res.stdout, /^\| 4 \| 1 \| 1 \| 1 \| 1 \|$/m)
+    assert.match(res.stdout, /ContentProducer/)
+    assert.match(res.stdout, /本工具不保证检测侧认可这份标识/)
+  })
+
+  test('check --report md --no-fail 退出码 0，报告里仍是不通过', () => {
+    const dir = writeMixedDir(caseDir('cli-md-no-fail'))
+    const res = runCli(['check', dir, '--report', 'md', '--no-fail'])
+    assert.equal(res.status, 0)
+    assert.match(res.stdout, /- 结论：\*\*不通过\*\*/)
+  })
+
+  test('--report <路径>.md 写 Markdown 文件，stdout 仍打印人读摘要', () => {
+    const dir = writeMixedDir(caseDir('cli-md-file'))
+    const out = path.join(caseDir('cli-md-out'), 'nested', 'report.md')
+
+    const res = runCli(['check', dir, '--report', out])
+    assert.equal(res.status, 1)
+    assert.match(res.stdout, /## 判定口径/)
+    assert.match(res.stdout, /Markdown 报告已写入/)
+
+    const md = fs.readFileSync(out, 'utf8')
+    assert.match(md, /^# AIGC 隐式标识检查报告/m)
+    assert.match(md, /^\| 4 \| 1 \| 1 \| 1 \| 1 \|$/m)
+  })
+
+  test('--report-json 额外写 JSON，不改变 stdout 的 Markdown', () => {
+    const dir = writeMixedDir(caseDir('cli-md-json'))
+    const json = path.join(caseDir('cli-md-json-out'), 'report.json')
+
+    const res = runCli(['check', dir, '--report', 'md', '--report-json', json])
+    assert.equal(res.status, 1)
+    assert.match(res.stdout, /^# AIGC 隐式标识检查报告/)
+    assert.equal(res.stdout.trim().startsWith('{'), false)
+
+    const saved = JSON.parse(fs.readFileSync(json, 'utf8'))
+    assert.deepEqual(saved.counts, { total: 4, complete: 1, incomplete: 1, missing: 1, broken: 1 })
+    assert.equal(saved.tool, 'aigc_label_check')
+  })
+
+  test('write --report md 给出可贴进交付记录的写入报告', () => {
+    const dir = caseDir('cli-write-md')
+    const file = writeFixture(dir, 'doc.docx', { includeCustomPart: false })
+
+    const res = runCli([
+      'write',
+      file,
+      '--producer',
+      PRODUCER,
+      '--produce-id',
+      PRODUCE_ID,
+      '--report',
+      'md',
+    ])
+    assert.equal(res.status, 0, res.stderr)
+    assert.match(res.stdout, /^# AIGC 隐式标识写入报告/m)
+    assert.match(res.stdout, /- 结论：\*\*成功\*\*/)
+    assert.match(res.stdout, /^\| 1 \| 1 \| 0 \|$/m)
+    assert.match(res.stdout, /written（已写入）/)
+    assert.match(res.stdout, /ReservedCode1\/2/)
+  })
+})
+
+// ---------------------------------------------------------------- GitHub Action 输出映射
+
+describe('composite Action：JSON 报告 → outputs', () => {
+  function runOutputs(reportFile, extraEnv = {}) {
+    return spawnSync(process.execPath, [ACTION_OUTPUTS, reportFile], {
+      encoding: 'utf8',
+      env: { ...process.env, ...extraEnv },
+    })
+  }
+
+  test('混合目录：六个 outputs 与退出码语义一致', () => {
+    const dir = caseDir('action-outputs')
+    const deliverables = path.join(dir, 'deliverables')
+    fs.mkdirSync(deliverables, { recursive: true })
+    const reportFile = path.join(dir, 'report.json')
+    fs.writeFileSync(reportFile, JSON.stringify(checkPath(writeMixedDir(deliverables))))
+    const githubOutput = path.join(dir, 'github-output')
+    fs.writeFileSync(githubOutput, '')
+
+    const res = runOutputs(reportFile, { GITHUB_OUTPUT: githubOutput })
+    assert.equal(res.status, 0, res.stderr)
+    assert.equal(res.stdout, 'false')
+    assert.deepEqual(fs.readFileSync(githubOutput, 'utf8').trim().split('\n'), [
+      'total=4',
+      'complete=1',
+      'incomplete=1',
+      'missing=1',
+      'broken=1',
+      'ok=false',
+    ])
+  })
+
+  test('全部完整时输出 ok=true', () => {
+    const dir = caseDir('action-outputs-ok')
+    writeFixture(dir, 'done.docx', { customProperties: customXml([aigcProp(completePayload())]) })
+    const reportFile = path.join(dir, 'report.json')
+    fs.writeFileSync(reportFile, JSON.stringify(checkPath(dir)))
+    const githubOutput = path.join(dir, 'github-output')
+
+    const res = runOutputs(reportFile, { GITHUB_OUTPUT: githubOutput })
+    assert.equal(res.status, 0, res.stderr)
+    assert.equal(res.stdout, 'true')
+    assert.match(fs.readFileSync(githubOutput, 'utf8'), /ok=true/)
+  })
+
+  test('报告不存在 / 不是 JSON → 退出码 2', () => {
+    const dir = caseDir('action-outputs-bad')
+    assert.equal(runOutputs(path.join(dir, 'nope.json')).status, 2)
+    const bad = path.join(dir, 'bad.json')
+    fs.writeFileSync(bad, 'not json')
+    const res = runOutputs(bad)
+    assert.equal(res.status, 2)
+    assert.match(res.stderr, /读不了 JSON 报告/)
+
+    const notReport = path.join(dir, 'not-a-report.json')
+    fs.writeFileSync(notReport, '{}')
+    const wrong = runOutputs(notReport)
+    assert.equal(wrong.status, 2)
+    assert.match(wrong.stderr, /不是 aigc_label_check 报告/)
   })
 })

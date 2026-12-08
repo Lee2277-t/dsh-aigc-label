@@ -1,0 +1,45 @@
+# 示例：在别的仓库里用 dsh-aigc-label 的 composite Action 扫交付目录。
+# 复制到你的 .github/workflows/ 下即可；Action 不需要 npm install。
+name: aigc-label
+
+on:
+  push:
+    paths:
+      - "deliverables/**"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  aigc-label:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # v1 跟踪最新的 1.x；要完全可复现就锁到具体版本（如 @v1.2.0）。
+      - name: Check AIGC implicit labels
+        id: aigc
+        uses: Lee2277-t/dsh-aigc-label@v1
+        with:
+          path: deliverables
+          report: md
+          no-fail: false
+
+      - name: Show counts
+        if: always()
+        shell: bash
+        run: |
+          echo "total=${{ steps.aigc.outputs.total }}"
+          echo "complete=${{ steps.aigc.outputs.complete }} incomplete=${{ steps.aigc.outputs.incomplete }}"
+          echo "missing=${{ steps.aigc.outputs.missing }} broken=${{ steps.aigc.outputs.broken }}"
+          echo "ok=${{ steps.aigc.outputs.ok }}"
+
+      - name: Upload AIGC label report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aigc-label-report
+          path: aigc-label-report.md
+          if-no-files-found: warn

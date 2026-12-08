@@ -1,0 +1,88 @@
+name: "AIGC Label Check"
+description: "Scan docx/xlsx/pptx for the AIGC implicit label required by GB 45438-2025, and produce a Markdown or JSON compliance report."
+author: "Lee2277-t"
+
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  path:
+    description: "File or directory to scan. Directories are searched recursively for .docx / .xlsx / .pptx."
+    required: true
+  report:
+    description: "Report format: md (default) or json. Written to the workspace root as aigc-label-report.<format>."
+    required: false
+    default: "md"
+  no-fail:
+    description: "Set to true to keep the step green even when files are missing or incomplete; the report, outputs and step summary still show the real result."
+    required: false
+    default: "false"
+
+outputs:
+  total:
+    description: "Number of OOXML files checked."
+    value: ${{ steps.check.outputs.total }}
+  complete:
+    description: "Files with a complete label (Label + ContentProducer + ProduceID non-empty)."
+    value: ${{ steps.check.outputs.complete }}
+  incomplete:
+    description: "Files with an AIGC property but invalid JSON or missing required fields."
+    value: ${{ steps.check.outputs.incomplete }}
+  missing:
+    description: "Files without a readable AIGC property."
+    value: ${{ steps.check.outputs.missing }}
+  broken:
+    description: "Files that are not readable OOXML packages."
+    value: ${{ steps.check.outputs.broken }}
+  ok:
+    description: "\"true\" only when no file is incomplete, missing or broken."
+    value: ${{ steps.check.outputs.ok }}
+
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        AIGC_ACTION_PATH: ${{ github.action_path }}
+        AIGC_PATH: ${{ inputs.path }}
+        AIGC_REPORT: ${{ inputs.report }}
+        AIGC_NO_FAIL: ${{ inputs.no-fail }}
+      run: |
+        set -euo pipefail
+
+        fmt="${AIGC_REPORT:-md}"
+        case "$fmt" in
+          md|json) ;;
+          *)
+            echo "::error::report 只能是 md 或 json（收到：$fmt）"
+            exit 2
+            ;;
+        esac
+
+        out="$GITHUB_WORKSPACE/aigc-label-report.$fmt"
+        json="$RUNNER_TEMP/aigc-label-report.json"
+
+        if [ "$fmt" = "md" ]; then
+          node "$AIGC_ACTION_PATH/cli.mjs" check "$AIGC_PATH" \
+            --report "$out" --report-json "$json" --no-fail
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            cat "$out" >> "$GITHUB_STEP_SUMMARY"
+          fi
+        else
+          node "$AIGC_ACTION_PATH/cli.mjs" check "$AIGC_PATH" --report "$out" --no-fail
+          json="$out"
+        fi
+
+        ok=$(node "$AIGC_ACTION_PATH/scripts/action-outputs.mjs" "$json")
+        echo "AIGC label report: $out"
+
+        if [ "$ok" != "true" ]; then
+          echo "::error::AIGC 标识检查未通过，详见 $out"
+          if [ "${AIGC_NO_FAIL:-false}" != "true" ]; then
+            exit 1
+          fi
+          echo "::warning::no-fail=true：检查未通过，但按配置不使 job 失败。"
+        fi

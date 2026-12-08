@@ -32,6 +32,39 @@ jobs:
       - name: behavior tests
         shell: pwsh
         run: node tests/behavior.test.mjs
+      - name: action.yml is valid YAML
+        shell: python
+        run: |
+          import yaml
+          for name in ('action.yml', 'examples/ci-aigc-label.yml'):
+              with open(name, encoding='utf-8') as f:
+                  data = yaml.safe_load(f)
+              assert isinstance(data, dict), name
+          with open('action.yml', encoding='utf-8') as f:
+              action = yaml.safe_load(f)
+          assert action['runs']['using'] == 'composite'
+          assert set(action['outputs']) == {'total', 'complete', 'incomplete', 'missing', 'broken', 'ok'}
+          print('action.yml / example workflow YAML ok')
+      - name: markdown report on examples/samples
+        shell: pwsh
+        run: |
+          node cli.mjs check examples/samples --report md --report-json samples-report.json > samples-report.md
+          if ($LASTEXITCODE -ne 1) { throw "expected exit 1 from samples check, got $LASTEXITCODE" }
+          $md = Get-Content samples-report.md -Raw -Encoding utf8
+          if ($md -notmatch '# AIGC 隐式标识检查报告') { throw 'missing markdown title' }
+          if ($md -notmatch '\| 2 \| 1 \| 0 \| 1 \| 0 \|') { throw 'missing counts row' }
+          if ($md -notmatch 'no-label\.docx \| missing') { throw 'missing file row' }
+          $report = Get-Content samples-report.json -Raw -Encoding utf8 | ConvertFrom-Json
+          if ($report.counts.total -ne 2 -or $report.counts.complete -ne 1 -or $report.counts.missing -ne 1) {
+            throw 'unexpected samples counts'
+          }
+          Write-Host $md
+      - name: examples/samples are reproducible
+        shell: pwsh
+        run: |
+          node examples/make-samples.mjs
+          git diff --exit-code -- examples/samples
+          if ($LASTEXITCODE -ne 0) { throw 'examples/samples differ from make-samples.mjs output' }
       - name: package.json files exist
         shell: pwsh
         run: |

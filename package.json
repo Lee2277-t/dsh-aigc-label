@@ -1,6 +1,6 @@
 {
   "name": "dsh-aigc-label",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Write and check the AIGC implicit label required for AI-generated content in Office files (docx/xlsx/pptx), following the docProps/custom.xml AIGC property used by GB 45438-2025.",
   "type": "module",
   "main": "index.js",
@@ -20,6 +20,7 @@
     "locale/*.json",
     "icon.svg",
     "docs",
+    "action.yml",
     "README.md",
     "LICENSE"
   ],

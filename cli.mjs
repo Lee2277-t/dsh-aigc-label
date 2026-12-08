@@ -8,9 +8,9 @@
 //   2  用法错误、路径不存在、没有可处理的文件
 //
 // 用法：
-//   node cli.mjs check <文件或目录> [--report json|<报告路径>] [--no-fail]
+//   node cli.mjs check <文件或目录> [--report text|json|md|<报告路径>] [--report-json <路径>] [--no-fail]
 //   node cli.mjs write <文件或目录> --producer <27 位编码> [--produce-id <id>] [--label 1|2|3]
-//                                  [--dry-run] [--report json|<报告路径>]
+//                                  [--dry-run] [--report text|json|md|<报告路径>] [--report-json <路径>]
 
 import fs from 'node:fs'
 import path from 'node:path'
@@ -21,6 +21,8 @@ import {
   buildPayload,
   buildWriteReport,
   checkPath,
+  formatMarkdownReport,
+  formatMarkdownWriteReport,
   formatTextReport,
   formatWriteText,
   relPath,
@@ -33,7 +35,7 @@ const EXIT_OK = 0
 const EXIT_ISSUES = 1
 const EXIT_USAGE = 2
 
-const VALUE_FLAGS = new Set(['report', 'producer', 'produce-id', 'label'])
+const VALUE_FLAGS = new Set(['report', 'report-json', 'producer', 'produce-id', 'label'])
 const BOOLEAN_FLAGS = new Set(['help', 'version', 'no-fail', 'dry-run'])
 
 function readVersion() {
@@ -84,13 +86,15 @@ function printHelp() {
       `dsh-aigc-label ${readVersion()}`,
       '',
       '用法：',
-      '  aigc-label check <文件或目录> [--report json|<报告路径>] [--no-fail]',
+      '  aigc-label check <文件或目录> [--report text|json|md|<报告路径>] [--report-json <路径>] [--no-fail]',
       '  aigc-label write <文件或目录> --producer <27 位编码> [--produce-id <id>] [--label 1|2|3]',
-      '                                [--dry-run] [--report json|<报告路径>]',
+      '                                [--dry-run] [--report text|json|md|<报告路径>] [--report-json <路径>]',
       '',
       '选项：',
       '  --report json       把机器可读 JSON 报告打到 stdout（不再打印人读摘要）',
-      '  --report <路径>     把 JSON 报告写到文件，stdout 仍打印人读摘要',
+      '  --report md         把 Markdown 报告打到 stdout（可直接贴进合规 / 交付记录）',
+      '  --report <路径>     写报告文件：.md 后缀为 Markdown，其它为 JSON；stdout 仍打印人读摘要',
+      '  --report-json <路径> 额外写一份 JSON 报告（不改变 stdout 的格式），供 CI 解析计数',
       '  --no-fail           check 发现问题也返回 0（只影响退出码，报告里 ok 仍为 false）',
       '  --dry-run           write 只报告将处理的文件，不改动任何内容',
       '  --help / --version',
@@ -101,34 +105,59 @@ function printHelp() {
       '示例：',
       '  node cli.mjs check D:\\deliverables',
       '  node cli.mjs check D:\\deliverables --report json > report.json',
+      '  node cli.mjs check D:\\deliverables --report md > report.md',
       '  node cli.mjs check D:\\deliverables --report report.json',
+      '  node cli.mjs check examples\\samples --report md',
       '  node cli.mjs write D:\\deliverables --producer 123456789012345678901234567 --dry-run',
     ].join('\n') + '\n',
   )
 }
 
-// 输出报告：--report json 只打 JSON（可被管道解析）；--report <路径> 写文件并保留人读摘要。
-function emit({ report, text, flags }) {
+function writeReportFile(target, content) {
+  const out = path.resolve(String(target))
+  fs.mkdirSync(path.dirname(out), { recursive: true })
+  fs.writeFileSync(out, `${content}\n`, 'utf8')
+  return out
+}
+
+// 输出报告：
+//   --report json / md  → stdout 只有对应格式，可直接管道
+//   --report <路径>      → 按扩展名写 .md / .json，stdout 保留人读摘要
+//   --report-json <路径> → 额外写一份 JSON，不改 stdout（给 CI 解析计数用）
+function emit({ report, text, markdown, flags }) {
+  const sidecar = flags['report-json']
+  if (sidecar) writeReportFile(sidecar, JSON.stringify(report, null, 2))
+
   const target = flags.report
-  if (target === 'json') {
+  if (!target) {
+    process.stdout.write(`${text}\n`)
+    return
+  }
+  const format = String(target).toLowerCase()
+  if (format === 'json') {
     process.stdout.write(JSON.stringify(report, null, 2) + '\n')
     return
   }
-  if (target) {
-    const out = path.resolve(String(target))
-    fs.mkdirSync(path.dirname(out), { recursive: true })
-    fs.writeFileSync(out, JSON.stringify(report, null, 2) + '\n', 'utf8')
-    process.stdout.write(`${text}\n\nJSON 报告已写入：${out}\n`)
+  if (format === 'md') {
+    process.stdout.write(`${markdown}\n`)
     return
   }
-  process.stdout.write(`${text}\n`)
+  if (format === 'text') {
+    process.stdout.write(`${text}\n`)
+    return
+  }
+
+  const out = path.resolve(String(target))
+  const isMarkdown = /\.md$/i.test(out)
+  writeReportFile(out, isMarkdown ? markdown : JSON.stringify(report, null, 2))
+  process.stdout.write(`${text}\n\n${isMarkdown ? 'Markdown' : 'JSON'} 报告已写入：${out}\n`)
 }
 
 function cmdCheck(positional, flags) {
   const target = positional[1]
-  if (!target) throw new InputError('check 需要一个文件或目录：aigc-label check <文件或目录> [--report json]')
+  if (!target) throw new InputError('check 需要一个文件或目录：aigc-label check <文件或目录> [--report json|md]')
   const report = checkPath(target, { extensions: DEFAULT_EXTENSIONS })
-  emit({ report, text: formatTextReport(report), flags })
+  emit({ report, text: formatTextReport(report), markdown: formatMarkdownReport(report), flags })
   return report.ok || flags['no-fail'] ? EXIT_OK : EXIT_ISSUES
 }
 
@@ -158,13 +187,23 @@ function cmdWrite(positional, flags) {
 
   if (flags['dry-run']) {
     const report = buildWriteReport({ root: input.p, isFile: input.isFile, dryRun: true, payload, fileList })
-    emit({ report, text: formatWriteText({ root: input.p, payload, dryRun: true, fileList }), flags })
+    emit({
+      report,
+      text: formatWriteText({ root: input.p, payload, dryRun: true, fileList }),
+      markdown: formatMarkdownWriteReport(report),
+      flags,
+    })
     return EXIT_OK
   }
 
   const { written, failed } = stampFiles({ root: input.p, isFile: input.isFile, files, payload })
   const report = buildWriteReport({ root: input.p, isFile: input.isFile, dryRun: false, payload, fileList, written, failed })
-  emit({ report, text: formatWriteText({ root: input.p, payload, dryRun: false, fileList, written, failed }), flags })
+  emit({
+    report,
+    text: formatWriteText({ root: input.p, payload, dryRun: false, fileList, written, failed }),
+    markdown: formatMarkdownWriteReport(report),
+    flags,
+  })
   return failed.length === 0 ? EXIT_OK : EXIT_ISSUES
 }
 
