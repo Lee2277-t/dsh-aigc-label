@@ -234,7 +234,7 @@ Action 不需要 `npm install`：CLI 只依赖 Node 内置模块，GitHub 托管
 - `report: json`：写到 `aigc-label-report.json`；
 - 默认只要有一个文件 `incomplete` / `missing` / `broken`，步骤就失败（红）；
   `no-fail: true` 只放宽步骤结果，报告、Step Summary 和 `ok` 输出仍如实为 `false`，
-  合规门禁建议不要用。
+  日志里也会留一条 error 注解提醒未通过；合规门禁建议不要用。
 
 | input | 默认 | 说明 |
 | --- | --- | --- |
