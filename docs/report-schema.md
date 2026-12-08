@@ -234,7 +234,7 @@ stdout 保留人读摘要并提示文件位置。`--report-json <路径>` 额外
 - `schemaVersion` 当前是 `"1.1"`，跟随插件版本走大方向，但字段只增不改：消费方按字段名取值，
   新增字段不应导致解析失败。
 - `status` 枚举值是稳定契约（`complete` / `incomplete` / `missing` / `broken`），不要按中文文案解析。
-- 判定口径的调整会写进 `criteria` 和 README；1.1 相比 1.0 新增了「ZIP 但缺 `[Content_Types].xml`
+- 判定口径的调整会写进 `criteria` 和文档；1.1 相比 1.0 新增了「ZIP 但缺 `[Content_Types].xml`
   归为 `broken`」，此前这种文件会被误判为 `missing`。
 - 1.2.0 新增 Markdown 输出与 `--report-json`，**不改变 JSON 字段**，`schemaVersion` 仍是
   `"1.1"`；只消费 JSON 的流水线不需要改动。
