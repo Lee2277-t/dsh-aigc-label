@@ -15,26 +15,31 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - name: run the composite Action on examples/samples
+      - name: prepare a fully labeled input
+        shell: bash
+        run: |
+          mkdir -p action-smoke-input
+          cp examples/samples/labeled-deck.pptx action-smoke-input/
+      - name: run the composite Action
         id: aigc
         uses: ./
         with:
-          path: examples/samples
+          path: action-smoke-input
           report: md
-          no-fail: true
+          no-fail: false
       - name: assert report and outputs
         shell: bash
         run: |
           set -euo pipefail
-          test "${{ steps.aigc.outputs.total }}" = "2"
+          test "${{ steps.aigc.outputs.total }}" = "1"
           test "${{ steps.aigc.outputs.complete }}" = "1"
           test "${{ steps.aigc.outputs.incomplete }}" = "0"
-          test "${{ steps.aigc.outputs.missing }}" = "1"
+          test "${{ steps.aigc.outputs.missing }}" = "0"
           test "${{ steps.aigc.outputs.broken }}" = "0"
-          test "${{ steps.aigc.outputs.ok }}" = "false"
+          test "${{ steps.aigc.outputs.ok }}" = "true"
           test -f aigc-label-report.md
           grep -Fq '# AIGC 隐式标识检查报告' aigc-label-report.md
-          grep -Fq '| 2 | 1 | 0 | 1 | 0 |' aigc-label-report.md
+          grep -Fq '| 1 | 1 | 0 | 0 | 0 |' aigc-label-report.md
           echo "composite action ok"
 
   check:
