@@ -59,13 +59,29 @@ node cli.mjs check D:\deliverables --report md    # 可直接贴进合规记录�
 报告字段、`status` 枚举与退出码规则见 [docs/report-schema.md](docs/report-schema.md)；
 版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
-**交付前体检**在仓库根目录用 Node.js 直接运行，输出 Markdown 供交付复核。
+**交付前体检**用 Node.js 运行 17 条离线规则，可生成 Markdown、JSON 或 HTML 报告。
 
 ```sh
 node cli.mjs audit examples/audit-samples --report md
+node cli.mjs audit ./deliverables --report html > audit.html
+node cli.mjs audit ./deliverables --report "审计报告.html"
 ```
 
-默认在发现标识缺失、不完整或读包失败时退出 1。让警告也触发失败可以加 `--strict`。规则、修法和报告示例见 [docs/audit.md](docs/audit.md)。
+HTML 可离线打开，支持展开文件及按规则、级别、目录和关键词筛选。传入 `.html` 路径时，stdout 继续打印文本摘要。
+默认遇到任何 `error` 就退出 1，包括标识缺失、不完整、读包失败以及无宏扩展名与宏内容不符。加 `--strict` 可让警告也触发失败。
+
+| 规则 | 条数 | 覆盖 |
+| --- | ---: | --- |
+| `AIGC-001/002` | 2 | 标识缺失或不完整、读包失败 |
+| `META-001–004` | 4 | 作者、公司或经理、自定义属性、缩略图 |
+| `REV-001` / `CMT-001` | 2 | 修订和批注 |
+| `HID-001–003` | 3 | 隐藏工作表、幻灯片、工作表行列 |
+| `LNK-001/002` | 2 | 外链与本机路径外链 |
+| `MACRO-001/002` | 2 | 宏信号与无宏扩展名不符 |
+| `EMB-001` / `SIG-001` | 2 | 嵌入对象和数字签名 |
+
+真实 OOXML 夹具的 6 件主批次中，5 件可读文档的 23 条既有 finding 与损坏件的 1 条读包 finding 均保持一致。
+其中 1 份工作簿额外命中预期的 `LNK-002`，`HID-003` 和 `MACRO-002` 均无命中。另用 24 件合成样本生成 HTML，复核了 38 条 finding、目录汇总和浏览器离线筛选。规则、修法与示例见 [docs/audit.md](docs/audit.md)。
 
 ## 在 CI 里用（GitHub Actions）
 
@@ -123,7 +139,7 @@ inputs / outputs 全表见 [docs/action.md](docs/action.md)。
 | [docs/cli.md](docs/cli.md) | 安装、插件工具、CLI 参数、`--dry-run`、配置项 |
 | [docs/audit.md](docs/audit.md) | 离线体检、规则和修法、CLI 与报告示例 |
 | [docs/report.md](docs/report.md) | JSON / Markdown 报告、退出码、`--report-json`、`--no-fail` |
-| [docs/report-schema.md](docs/report-schema.md) | 报告字段逐项说明（schema 1.1 / audit-1） |
+| [docs/report-schema.md](docs/report-schema.md) | 报告字段逐项说明（schema 1.1 / audit-2） |
 | [docs/action.md](docs/action.md) | GitHub Action 的 inputs / outputs / artifact |
 | [docs/limits.md](docs/limits.md) | 边界声明、两个刻意的取舍、这个工具不做什么 |
 | [docs/faq.md](docs/faq.md) | 常见问题与对应文档入口 |

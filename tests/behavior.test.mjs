@@ -837,7 +837,8 @@ describe('audit：合规规则与证据', () => {
     test(`${id}：${Object.keys(parts)[0]}`, () => {
       const file = auditedFixture(caseDir('audit-detect'), name, parts)
       const report = auditPath(file)
-      assert.deepEqual(report.files[0].findings.map((hit) => hit.id), [id])
+      const expectedIds = id === 'MACRO-001' ? [id, 'MACRO-002'] : [id]
+      assert.deepEqual(report.files[0].findings.map((hit) => hit.id), expectedIds)
       assert.deepEqual(report.files[0].findings[0].evidence, evidence)
       const rendered = formatAuditReport(report, 'json')
       assert.doesNotMatch(rendered, /保密值不可出现|password|\/private|token=SECRET|C:\/secret/)
@@ -880,7 +881,7 @@ describe('audit：合规规则与证据', () => {
     const { generatedAt: _next, ...again } = auditPath(dir)
     assert.deepEqual(report, again)
     assert.match(generatedAt, /^\d{4}-\d\d-\d\dT/)
-    assert.equal(report.schemaVersion, 'audit-1')
+    assert.equal(report.schemaVersion, 'audit-2')
     assert.equal(report.tool, 'aigc_label_audit')
     assert.equal(report.mode, 'directory')
     assert.equal(report.ok, false)
@@ -890,8 +891,227 @@ describe('audit：合规规则与证据', () => {
     assert.deepEqual(Object.fromEntries(report.rules.map(({ id, severity }) => [id, severity])), {
       'AIGC-001': 'error', 'AIGC-002': 'error', 'META-001': 'warn', 'META-002': 'warn', 'META-003': 'info',
       'META-004': 'info', 'REV-001': 'warn', 'CMT-001': 'warn', 'HID-001': 'warn', 'HID-002': 'info',
-      'LNK-001': 'warn', 'MACRO-001': 'warn', 'EMB-001': 'warn', 'SIG-001': 'info',
+      'HID-003': 'warn', 'LNK-001': 'warn', 'LNK-002': 'warn', 'MACRO-001': 'warn',
+      'MACRO-002': 'error', 'EMB-001': 'warn', 'SIG-001': 'info',
     })
+  })
+})
+
+
+// 新规则的夹具使用 OPC 根关系、各部件的内容类型以及应用实际使用的 XML 结构。
+const REL_BASE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+const REL_NS = 'http://schemas.openxmlformats.org/package/2006/relationships'
+const OFFICE_MIME = 'application/vnd.openxmlformats-officedocument'
+const rels = (children) => `<Relationships xmlns="${REL_NS}">${children}</Relationships>`
+
+function auditOpcFixture(dir, filename, mainPart, mainType, extraTypes, parts) {
+  const entries = {
+    '[Content_Types].xml': CONTENT_TYPES_XML.replace(/<Override[^>]+>/,
+      `<Override PartName="/${mainPart}" ContentType="${mainType}"/>` +
+      `<Override PartName="/${CUSTOM_PART}" ContentType="${OFFICE_MIME}.custom-properties+xml"/>${extraTypes}`),
+    '_rels/.rels': rels(`<Relationship Id="rId1" Type="${REL_BASE}/officeDocument" Target="${mainPart}"/>` +
+      `<Relationship Id="rId2" Type="${REL_BASE}/custom-properties" Target="${CUSTOM_PART}"/>`),
+    [CUSTOM_PART]: customXml([aigcProp(completePayload())]),
+    ...parts,
+  }
+  const file = path.join(dir, filename)
+  fs.writeFileSync(file, writeZip(Object.entries(entries).map(([name, data]) => ({ name, data: Buffer.from(data) }))))
+  return file
+}
+
+function linkDocument(dir, target, type = 'hyperlink', mode = 'External') {
+  return auditOpcFixture(dir, 'links.docx', 'word/document.xml', `${OFFICE_MIME}.wordprocessingml.document.main+xml`, '', {
+    'word/document.xml': DOCUMENT_XML.replace('<w:body/>', `<w:body xmlns:r="${REL_BASE}"><w:p>` +
+      '<w:hyperlink r:id="rId1"><w:r><w:t>链接</w:t></w:r></w:hyperlink></w:p></w:body>'),
+    'word/_rels/document.xml.rels': rels(`<Relationship Id="rId1" Type="${REL_BASE}/${type}" Target="${target}" TargetMode="${mode}"/>`),
+  })
+}
+
+function workbookFixture(dir, name, { rows = '', columns = '', target = '/xl/worksheets/sheet7.xml' } = {}) {
+  const main = 'xl/workbook.xml'
+  const sheet = 'xl/worksheets/sheet7.xml'
+  const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+  const extra = `<Override PartName="/${sheet}" ContentType="${OFFICE_MIME}.spreadsheetml.worksheet+xml"/>`
+  return auditOpcFixture(dir, name, main, `${OFFICE_MIME}.spreadsheetml.sheet.main+xml`, extra, {
+    [main]: `<workbook xmlns="${ns}" xmlns:r="${REL_BASE}"><sheets>` +
+      '<sheet name="预算 &amp; 进度" sheetId="3" r:id="rId9"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': rels(`<Relationship Id="rId9" Type="${REL_BASE}/worksheet" Target="${target}"/>`),
+    [sheet]: `<worksheet xmlns="${ns}">${columns ? `<cols>${columns}</cols>` : ''}<sheetData>${rows}</sheetData></worksheet>`,
+  })
+}
+
+function macroFixture(dir, name, { vba = false, macroType = false } = {}) {
+  const override = vba ? '<Override PartName="/word/vbaProject.bin" ContentType="application/vnd.ms-office.vbaProject"/>' : ''
+  const parts = { 'word/document.xml': DOCUMENT_XML }
+  if (vba) {
+    // 宏识别基于包结构。占位部件不含可执行内容。
+    parts['word/vbaProject.bin'] = 'test fixture'
+    parts['word/_rels/document.xml.rels'] = rels('<Relationship Id="rId1" ' +
+      'Type="http://schemas.microsoft.com/office/2006/relationships/vbaProject" Target="vbaProject.bin"/>')
+  }
+  const contentType = macroType ? 'application/vnd.ms-word.document.macroEnabled.main+xml' : `${OFFICE_MIME}.wordprocessingml.document.main+xml`
+  return auditOpcFixture(dir, name, 'word/document.xml', contentType, override, parts)
+}
+
+describe('audit-2：新规则与目录汇总', () => {
+  for (const [target, marker, type] of [
+    ['file:///C:/Users/PrivateName/folder/data.xlsx', 'file:…', 'externalLinkPath'],
+    ['file://private-server/share/PrivateName/data.xlsx', 'file:…'],
+    [String.raw`c:\Users\PrivateName\folder\data.xlsx`, 'C:…'],
+    ['D:/Users/PrivateName/folder/data.xlsx', 'D:…'],
+    [String.raw`\\private-server\share\PrivateName\data.xlsx`, 'file:…'],
+    ['/Users/PrivateName/folder/data.xlsx', 'file:…'],
+    ['/home/PrivateName/folder/data.xlsx', 'file:…'],
+  ]) {
+    test(`LNK-002 检测并脱敏 ${target.split('PrivateName')[0]}`, () => {
+      const file = linkDocument(caseDir('local-link'), target, type)
+      const report = auditPath(file)
+      const hit = report.files[0].findings.find(({ id }) => id === 'LNK-002')
+      assert.equal(hit?.severity, 'warn')
+      assert.ok(hit.detail.includes(marker))
+      assert.doesNotMatch(formatAuditReport(report, 'json'), /PrivateName|private-server|data\.xlsx/)
+    })
+  }
+
+  for (const [target, type, mode] of [
+    ['https://example.invalid/Users/Tester/file', 'hyperlink', 'External'],
+    ['../archive/file.docx', 'hyperlink', 'External'],
+    ['/word/document.xml', 'customXml', 'Internal'],
+    ['file:///Users/Tester/template.dotx', 'attachedTemplate', 'External'],
+  ]) {
+    test(`LNK-002 边界：${mode} ${type} ${target}`, () => {
+      const file = linkDocument(caseDir('other-link'), target, type, mode)
+      assert.equal(auditPath(file).byRule['LNK-002'], undefined)
+    })
+  }
+
+  test('HID-003 通过关系取得表名并汇总实际行列数', () => {
+    const file = workbookFixture(caseDir('hidden-grid'), 'grid.xlsx', {
+      rows: '<row r="1" hidden="1"/><row r="2" hidden="true"/><row r="3" hidden="0"/>',
+      columns: '<col min="2" max="4" hidden="1"/><col min="5" max="5" hidden="true"/>',
+    })
+    const [hit] = auditPath(file).files[0].findings
+    assert.equal(hit?.id, 'HID-003')
+    assert.equal(hit.severity, 'warn')
+    assert.deepEqual(hit.evidence.sheets, [{ name: '预算 & 进度', hiddenRows: 2, hiddenColumns: 4 }])
+    assert.match(hit.detail, /预算 & 进度.*2 行.*4 列/)
+  })
+
+  test('HID-003 单独隐藏列，支持相对工作表部件', () => {
+    const file = workbookFixture(caseDir('hidden-column'), 'grid.xlsx', {
+      columns: '<col hidden="1" min="2" max="2"/>', target: 'worksheets/sheet7.xml',
+    })
+    assert.match(auditPath(file).files[0].findings[0].detail, /预算 & 进度.*0 行.*1 列/)
+  })
+
+  test('HID-003 跳过可见行列及 XML 注释中的标记', () => {
+    const file = workbookFixture(caseDir('visible-grid'), 'grid.xlsx', {
+      rows: '<row r="1"/><row r="2" hidden="false"/><!-- <row r="3" hidden="1"/> -->',
+      columns: '<col min="2" max="2" hidden="0"/>',
+    })
+    assert.deepEqual(auditPath(file).files[0].findings, [])
+  })
+
+  test('MACRO-002 无宏 Word 含 VBA 部件，默认门槛判失败', () => {
+    const file = macroFixture(caseDir('mismatch-vba'), 'ordinary.DOCX', { vba: true })
+    const report = auditPath(file)
+    const hit = report.files[0].findings.find(({ id }) => id === 'MACRO-002')
+    assert.equal(hit?.severity, 'error')
+    assert.match(hit.detail, /word\/vbaProject\.bin/)
+    assert.equal(report.ok, false)
+  })
+
+  test('MACRO-002 仅声明 macroEnabled 也命中', () => {
+    const file = macroFixture(caseDir('mismatch-type'), 'ordinary.docx', { macroType: true })
+    assert.match(auditPath(file, { rules: 'MACRO-002' }).files[0].findings[0].detail, /\[Content_Types\]\.xml/)
+  })
+
+  test('MACRO-002 启用宏的 Word 保留 MACRO-001，且无格式不符命中', () => {
+    const file = macroFixture(caseDir('normal-vba'), 'regular.docm', { vba: true, macroType: true })
+    assert.deepEqual(auditPath(file).byRule, { 'MACRO-001': 1 })
+  })
+
+  test('MACRO-002 普通工作簿无命中', () => {
+    const file = workbookFixture(caseDir('normal-xlsx'), 'ordinary.xlsx')
+    assert.equal(auditPath(file).byRule['MACRO-002'], undefined)
+  })
+
+  test('byDirectory 按第一层目录汇总完整 finding，根文件用点号', () => {
+    const dir = caseDir('directory-counts')
+    const nested = path.join(dir, '__proto__', 'inner')
+    fs.mkdirSync(nested, { recursive: true })
+    auditedFixture(dir, 'clean.docx')
+    auditedFixture(nested, 'signed.docx', { ...authorPart, '_xmlsignatures/sig.xml': '<Signature/>' })
+    writeFixture(nested, 'not-marked.docx', { parts: authorPart })
+    const report = auditPath(dir, { minSeverity: 'error' })
+    assert.equal(report.root, '.')
+    assert.deepEqual(report.byDirectory, {
+      '.': { files: 1, clean: 1, error: 0, warn: 0, info: 0 },
+      ['__proto__']: { files: 2, clean: 0, error: 1, warn: 2, info: 1 },
+    })
+    assert.equal(report.files.find(({ path }) => path.endsWith('signed.docx')).findings.length, 0)
+  })
+
+  test('byDirectory 单文件归到根目录，忽略新规则后重算计数', () => {
+    const file = linkDocument(caseDir('ignore-local'), '/home/Tester/test.docx')
+    const report = auditPath(file, { rules: 'LNK-002', ignore: 'LNK-002' })
+    assert.deepEqual(report.byDirectory, { '.': { files: 1, clean: 1, error: 0, warn: 0, info: 0 } })
+  })
+})
+
+describe('audit-2：HTML 内容与 CLI', () => {
+  test('HTML 对文件名、目录、标题与明细转义，保留表格和边界', () => {
+    const dir = caseDir('html-escape')
+    const nested = path.join(dir, "研&发'")
+    fs.mkdirSync(nested)
+    auditedFixture(nested, "清单&'.docx", { 'docProps/core.xml': '<dc:creator>&lt;script&gt; &amp; &quot; &apos;</dc:creator>' })
+    const report = auditPath(dir)
+    report.rules.find(({ id }) => id === 'META-001').title = '作者 <标题> & "引号"'
+    report.files[0].findings[0].title = '用户 <标题> & "引号"'
+    const html = formatAuditReport(report, 'html')
+    assert.match(html, /^<!doctype html>/i)
+    assert.match(html, /研&amp;发&#39;\/清单&amp;&#39;\.docx/)
+    assert.match(html, /作者 &lt;标题&gt; &amp; &quot;引号&quot;/)
+    assert.match(html, /用户 &lt;标题&gt; &amp; &quot;引号&quot;/)
+    assert.match(html, /dc:creator=&lt;script&gt; &amp; &quot; &#39;/)
+    assert.match(html, /文件 1 份，其中 0 份没有 finding/)
+    assert.match(html, /<td>warn<\/td><td>1<\/td><td>1<\/td>/)
+    assert.match(html, /<td>研&amp;发&#39;<\/td><td>1<\/td><td>0<\/td><td>0<\/td><td>1<\/td><td>0<\/td>/)
+    assert.match(html, /边界声明[\s\S]*只读启发式扫描[\s\S]*修法/)
+    assert.ok(!html.includes(dir))
+    assert.doesNotMatch(html, /<(?:link|iframe|img)\b|<script[^>]*\bsrc\s*=|@import\b|url\s*\(/i)
+  })
+
+  test('CLI --report html 仅输出 HTML，未通过时退出 1', () => {
+    const file = macroFixture(caseDir('html-stdout'), 'wrong.docx', { macroType: true })
+    const res = runCli(['audit', file, '--report', 'html'])
+    assert.equal(res.status, 1, res.stderr)
+    assert.match(res.stdout, /^<!doctype html>[\s\S]*未通过（fail-on: error）[\s\S]*MACRO-002/)
+    assert.match(res.stdout, /<details[\s\S]*wrong\.docx/)
+  })
+
+  test('CLI 将 .html 报告与 JSON sidecar 写盘，stdout 保留摘要', () => {
+    const dir = caseDir('html-file')
+    const file = workbookFixture(dir, 'clean.xlsx')
+    const htmlPath = path.join(dir, '报告.html')
+    const jsonPath = path.join(dir, '报告.json')
+    const res = runCli(['audit', file, '--report', htmlPath, '--report-json', jsonPath])
+    assert.equal(res.status, 0, res.stderr)
+    assert.match(res.stdout, /^aigc_label_audit \./)
+    assert.match(res.stdout, /HTML 报告已写入/)
+    assert.match(fs.readFileSync(htmlPath, 'utf8'), /^<!doctype html>[\s\S]*通过（fail-on: error）/)
+    assert.equal(JSON.parse(fs.readFileSync(jsonPath)).schemaVersion, 'audit-2')
+  })
+
+  test('CLI HTML --no-fail 仍写未通过，无法写入报告时退出 2', () => {
+    const dir = caseDir('html-exit')
+    const file = writeFixture(dir, 'unlabeled.docx')
+    const res = runCli(['audit', file, '--report=html', '--no-fail'])
+    assert.equal(res.status, 0, res.stderr)
+    assert.match(res.stdout, /未通过（fail-on: error）/)
+    const invalid = runCli(['audit', file, '--report', path.join(dir, 'unlabeled.docx', '报告.html')])
+    assert.equal(invalid.status, 2, invalid.stderr)
+    assert.match(invalid.stderr, /请确认报告路径可写或换一个路径/)
   })
 })
 
@@ -980,7 +1200,7 @@ describe('CLI：audit 报告与门槛', () => {
     const report = JSON.parse(res.stdout)
     assert.deepEqual(report.byRule, { 'META-001': 1 })
     assert.equal(report.files[0].status, 'missing')
-    assert.equal(report.rules.length, 14)
+    assert.equal(report.rules.length, 17)
   })
 
   for (const flags of [['--rules', 'NO-001'], ['--ignore=NO-001'], ['--unknown=1'], ['--bogus'], ['--fail-on', 'highest'], ['--min-severity', 'never']]) {

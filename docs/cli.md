@@ -25,7 +25,8 @@ node cli.mjs audit D:\deliverables --strict --report md
 | `--report text` | 全部 | 默认的人读摘要（不写报告文件）。 |
 | `--report json` | 全部 | 机器可读 JSON 打到 stdout。 |
 | `--report md` | 全部 | Markdown 打到 stdout，可直接贴进合规记录。 |
-| `--report <路径>` | 全部 | `.md` 写 Markdown，其它后缀写 JSON。stdout 打印人读摘要。 |
+| `--report html` | `audit` | 自包含 HTML 打到 stdout。 |
+| `--report <路径>` | 全部 | `.md` 写 Markdown，`audit` 模式下 `.html` 写 HTML，其余后缀写 JSON。stdout 打印人读摘要。 |
 | `--report-json <路径>` | 全部 | 额外写一份 JSON，stdout 格式照 `--report`。 |
 | `--no-fail` | `check` / `audit` | 报告判定为未通过时仍返回 0，报告照实记录。 |
 | `--dry-run` | `write` | 只报告将处理的文件，不改动任何内容。 |

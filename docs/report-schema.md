@@ -239,21 +239,24 @@ stdout 保留人读摘要并提示文件位置。`--report-json <路径>` 额外
 - 1.2.0 新增 Markdown 输出与 `--report-json`，**不改变 JSON 字段**，`schemaVersion` 仍是
   `"1.1"`；只消费 JSON 的流水线不需要改动。
 
-## 离线体检报告 `audit-1`
+## 离线体检报告 `audit-2`
 
 用 `tool: "aigc_label_audit"` 识别体检报告。`audit` 和 `aigc_label_audit` 的 JSON 采用同一结构。
 
 | 字段 | 含义 |
 | --- | --- |
-| `schemaVersion`、`tool` | 固定为 `"audit-1"`、`"aigc_label_audit"`。 |
+| `schemaVersion`、`tool` | 固定为 `"audit-2"`、`"aigc_label_audit"`。 |
 | `generatedAt` | 扫描时间，ISO 8601 UTC。 |
-| `root`、`mode` | 输入的绝对路径和 `file` / `directory`。 |
+| `root`、`mode` | `root` 固定为 `.`，`mode` 为 `file` / `directory`。单文件的名称见 `files[0].path`。 |
 | `failOn`、`ok` | 生效的失败阈值和通过状态。有 finding 达到阈值时 `ok` 为 `false`。`never` 始终为 `true`。 |
 | `counts` | `files` 是扫描文件数。`clean`、`error`、`warn`、`info` 按文件计，每份文件只进最高严重度档，无 finding 进 `clean`。 |
 | `bySeverity`、`byRule` | 按级别和规则统计 finding 数。`bySeverity` 总是包含三级，`byRule` 仅包含已命中的规则。 |
+| `byDirectory` | 按 `files[].path` 的第一层目录聚合，直接位于扫描根目录的文件和单件输入归到 `.`。每组含扫描文件数 `files`、无 finding 的文件数 `clean`，以及三级 finding 数 `error`、`warn`、`info`。只包含实际有扫描件的目录。 |
 | `rules[]` | 完整规则目录，条目包含 `id`、`severity`、`title`。 |
 | `files[]` | `path` 为相对路径（单件时为文件名），`status` 是 AIGC 状态，`aigc` 含 `status`、`parsed`（标签 JSON 对象或 `null`）、`missing`、`reason`。 |
 | `files[].findings[]` | 列出的命中，含 `id`、`severity`、`title`、`detail` 和规则相关的 `evidence`。 |
 | `boundary` | 体检范围声明。 |
 
 `--min-severity` 只影响 `files[].findings[]`。`--rules` 和 `--ignore` 决定哪些规则参与检测、计数与阈值判断，`--no-fail` 只放宽退出码。各规则的证据和实际输出见 [audit.md](audit.md)。
+
+从 `audit-1` 升级后，`counts`、`bySeverity`、`byRule` 与 `files` 保留原有结构与计数口径，完整规则目录增至 17 条。同一输入和相同选项重复扫描，只有 `generatedAt` 随扫描时间变化。

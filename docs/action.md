@@ -44,7 +44,11 @@ Action 不需要 `npm install`：CLI 只依赖 Node 内置模块，GitHub 托管
 | `broken` | 不是可读的 OOXML 包。 |
 | `ok` | `check` 在所有文件标识完整时为 `"true"`。`audit` 在没有 finding 达到失败阈值时为 `"true"`。 |
 
-`audit` 模式下，`total / complete / incomplete / missing / broken` 按每份文件的 AIGC 标签状态归类（与 `check` 同口径），`ok` 按 `fail-on` / `strict` 阈值判定；具体 finding 计数（按级别、按规则）看 JSON 报告里的 `bySeverity` / `byRule`。`@v1` 跟踪最新 1.x；需要完全可复现就锁到具体版本，如 `Lee2277-t/dsh-aigc-label@v1.3.0`。
+`audit` 模式下，`total / complete / incomplete / missing / broken` 按每份文件的 AIGC 标签状态归类，`ok` 按 `fail-on` / `strict` 阈值判定。v1.4 的体检执行 17 条规则，新增 `LNK-002`、`HID-003` 和 `MACRO-002`。`audit-2` JSON 中的 `bySeverity`、`byRule`、`byDirectory` 分别提供级别、规则与首层目录统计。规则见 [audit.md](audit.md)。
+
+Action 的 `report` 输入接受 `md` 和 `json`。需要 HTML artifact 时，在包含 CLI 的工作区另跑 `node cli.mjs audit ./deliverables --report aigc-label-report.html`，并归档该文件。
+
+`@v1` 跟踪最新 1.x；需要完全可复现就锁到已发布的具体版本。
 
 报告字段与 `status` 枚举见 [report-schema.md](report-schema.md)，
 标识检查样例与退出码见 [report.md](report.md)，体检规则和示例见 [audit.md](audit.md)。

@@ -2,7 +2,7 @@
 
 `audit` 用于在交付前定位 Office 文件中的 AIGC 标识问题和可能随文件外发的内容。它用 Node 内置模块只读扫描本地文件，支持 `.docx`、`.xlsx`、`.pptx` 及启用宏的 `.docm`、`.xlsm`、`.pptm`。输入目录时递归查找。
 
-`check` 只回答 AIGC 隐式标识是否存在、字段是否完整。`audit` 复用相同的标签状态，并用可配置的规则和失败阈值报告交付风险。两者的 JSON schema 分别为 `1.1` 和 `audit-1`。看报告格式与字段时可直接查 [报告 schema](report-schema.md)。
+`check` 只回答 AIGC 隐式标识是否存在、字段是否完整。`audit` 复用相同的标签状态，并用 17 条规则和可配置的失败阈值报告交付风险。两者的 JSON schema 分别为 `1.1` 和 `audit-2`。字段说明见 [报告 schema](report-schema.md)。
 
 ## 命令
 
@@ -10,13 +10,15 @@
 node cli.mjs audit ./deliverables
 node cli.mjs audit ./deliverables --report md --report-json audit.json
 node cli.mjs audit ./deliverables --strict --report audit.md
+node cli.mjs audit ./deliverables --report html > audit.html
+node cli.mjs audit ./deliverables --report "体检报告.html"
 node cli.mjs audit ./deliverables --rules META-001,CMT-001 --ignore CMT-001 --fail-on warn
 ```
 
 | 选项 | 行为 |
 | --- | --- |
-| `--report text\|json\|md` | 输出到 stdout，默认 `text`。 |
-| `--report <路径>` | `.md` 写 Markdown，其余后缀写 JSON，stdout 继续打印人读摘要。 |
+| `--report text\|json\|md\|html` | 输出到 stdout，默认 `text`。 |
+| `--report <路径>` | `.md` 写 Markdown，`.html` 写 HTML，其余后缀写 JSON。stdout 继续打印人读摘要。 |
 | `--report-json <路径>` | 额外写一份 JSON，可与任何 `--report` 格式合用。 |
 | `--fail-on error\|warn\|info\|never` | 到达哪一级即失败，默认 `error`。`never` 始终通过。 |
 | `--strict` | 将阈值设为 `warn`，优先于同时传入的 `--fail-on`。 |
@@ -46,8 +48,11 @@ node cli.mjs audit ./deliverables --rules META-001,CMT-001 --ignore CMT-001 --fa
 | `CMT-001` | warn | Word、Excel、PowerPoint 的批注部件。 | `parts` 部件名和可直接读到的去重 `authors` | 审阅意见及参与者可能被外发。 | 使用审阅功能核对并删除不对外的批注。 |
 | `HID-001` | warn | Excel `hidden` 或 `veryHidden` 的工作表。 | `sheets` 中的表名和状态 | 隐藏表仍可携带完整数据。 | 显示并核对隐藏表，确认公式依赖后从交付副本移除不对外的数据。 |
 | `HID-002` | info | PowerPoint 幻灯片列表或幻灯片部件中的隐藏标记。 | `count` 隐藏张数 | 放映中略过的页仍在包中。 | 在幻灯片浏览视图确认隐藏页并处理。 |
-| `LNK-001` | warn | Excel 外链部件，以及任何 `.rels` 的外部关系。 | `parts` 和 `relationships` 的部件、类型与目标。HTTP(S) 和 file 只留协议、主机名（若有），目标最多 120 字符。 | 可能暴露外部服务或引入无法离线复现的依赖。 | 检查工作簿链接、模板引用和超链接，按交付要求断开或改成允许的链接。 |
+| `HID-003` | warn | Excel 工作表中 `hidden="1"` 或 `hidden="true"` 的行和列。跨度列按 `min` 到 `max` 计数。 | `sheets` 中的表名（无法解析时用部件名）、`hiddenRows` 和 `hiddenColumns` | 交付的表格可能含有被隐藏的行列数据。 | 在 Excel 中取消隐藏行或列，核对数据及公式依赖，从交付副本移除不对外的数据。 |
+| `LNK-001` | warn | Excel 外链部件，以及任何 `.rels` 的外部关系。 | `parts` 和 `relationships` 的部件、类型与目标。HTTP(S) 只留协议和主机名，文件 URI 只留 `file:`。目标最多 120 字符。 | 可能暴露外部服务或引入无法离线复现的依赖。 | 检查工作簿链接、模板引用和超链接，按交付要求断开或改成允许的链接。 |
+| `LNK-002` | warn | `.rels` 中 `TargetMode="External"` 的超链接或外链关系，目标为 `file:` URI、盘符绝对路径、UNC 或 `/Users/`、`/home/` 路径。 | `relationships` 内保留部件、类型和脱敏目标，如 `file:…` 或 `C:…`。 | 外发文件可能泄露本机目录，接收方也可能无法访问。 | 在 Office 中把目标改为可随交付物解析的相对链接，或删除外链后复查。 |
 | `MACRO-001` | warn | `vbaProject.bin`、`macroEnabled` 内容类型或启用宏的扩展名。 | `parts` 部件名和 `extension` | 接收方可能遇到安全提示，文档可能包含可执行内容。 | 按交付约定复核宏；无需宏时另存为无宏格式并复查。 |
+| `MACRO-002` | error | `.docx`、`.xlsx`、`.pptx` 含 `vbaProject.bin` 或显式声明 `macroEnabled` 内容类型。启用宏的扩展名继续按 `MACRO-001` 复核。 | `parts` 和文件的 `extension` | 文件内容与扩展名不符，可能被误改或篡改。 | 从可信源重新导出，在 Office 中另存为所需格式并复查。保留获准的宏时应使用相应的宏格式。 |
 | `EMB-001` | warn | Office 嵌入目录及 Word 的 OLE 部件。 | `parts` 部件名 | 嵌入文件可能保留整份内部资料。 | 在文档中检查嵌入对象，移除不对外的对象或用批准的快照替换。 |
 | `SIG-001` | info | `_xmlsignatures/*` 数字签名部件。 | `parts` 部件名 | 修改后签名可能失效。 | 保留签名原件，交付副本需要修改时按签署流程重新签名。 |
 
@@ -55,6 +60,7 @@ node cli.mjs audit ./deliverables --rules META-001,CMT-001 --ignore CMT-001 --fa
 
 - `counts.files` 是扫描件数。`clean` 表示没有启用规则命中。其余文件按最高严重度各计入 `counts.error`、`counts.warn` 或 `counts.info` 一次。
 - `bySeverity` 和 `byRule` 都按 finding 数计。每条规则在一个文件里汇总为一条 finding，所以同一文件可能贡献多条 finding。`rules` 是完整规则目录。
+- `byDirectory` 按首层目录统计文件数、无 finding 的文件数和各级 finding 数，根目录用 `.`。文件、级别、规则和目录汇总均使用裁剪明细前的命中。
 - 白名单和豁免会改变计数与通过状态。建议给 CI 中的豁免记录业务理由，如允许正常署名或保留签名。标签状态照常读取，读不了的包仍停止扫描。
 - 作者、公司字段为空时，正文、批注、对象等仍可能含有身份信息。Office 另存、转换器和清理工具也可能重写 `core.xml`，因此应扫描最终交付副本。
 - 外部关系、隐藏项和自定义属性可能是有意保留的。需要结合文档用途复核。作者列表只展示能直接提取的姓名；某些批注格式只带作者 ID。共享报告前请审查报告内容，其中可能含作者、公司和对象名称。
@@ -67,6 +73,10 @@ node cli.mjs audit ./deliverables --rules META-001,CMT-001 --ignore CMT-001 --fa
 
 以下示例来自 `node examples/make-audit-samples.mjs` 生成的四份合成夹具。宏样例使用非可执行的占位部件和启用宏的内容类型。
 
+### HTML
+
+运行 `node cli.mjs audit examples/audit-samples --report audit.html` 后离线打开 `audit.html`。页面含门槛结论、各级别汇总、规则命中和目录汇总。展开对应文件即可看明细，也可按规则、级别、目录或关键词筛选明细。主题跟随浏览器的深浅色偏好，页面资源全部内联。
+
 ### Text
 
 ```sh
@@ -74,8 +84,8 @@ node cli.mjs audit examples/audit-samples --report text
 ```
 
 ```text
-aigc_label_audit D:\开发\_work\dsh-aigc-label\examples\audit-samples
-4 个 OOXML 文件 · 合规通过 1 · 有 error 1 · 只有 warn 2 · 只有 info 0 · 读不了 0
+aigc_label_audit .
+4 个 OOXML 文件 · 合规通过 1 · 有 error 2 · 只有 warn 1 · 只有 info 0 · 读不了 0
 结论：未通过（fail-on: error）
 
   clean.docx（complete）
@@ -89,6 +99,7 @@ aigc_label_audit D:\开发\_work\dsh-aigc-label\examples\audit-samples
     ! LNK-001 外部链接：word/_rels/document.xml.rels http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink → https://example.invalid
   macro-deck.pptx（complete）
     ! MACRO-001 宏或启用宏的格式：ppt/vbaProject.bin，[Content_Types].xml
+    ✗ MACRO-002 无宏扩展名与宏内容不符：.pptx 含宏信号：ppt/vbaProject.bin，[Content_Types].xml
 
 基于 OOXML 部件的只读启发式扫描，不分析正文内容，不提供法律意见。修法：按规则核对原件，在 Office 中检查并处理后重新扫描。
 ```
@@ -101,10 +112,10 @@ node cli.mjs audit examples/audit-samples/hidden-sheet.xlsx --report json
 
 ```json
 {
-  "schemaVersion": "audit-1",
+  "schemaVersion": "audit-2",
   "tool": "aigc_label_audit",
   "generatedAt": "2026-12-08T17:46:11.891Z",
-  "root": "D:\\开发\\_work\\dsh-aigc-label\\examples\\audit-samples\\hidden-sheet.xlsx",
+  "root": ".",
   "mode": "file",
   "failOn": "error",
   "ok": true,
@@ -122,6 +133,15 @@ node cli.mjs audit examples/audit-samples/hidden-sheet.xlsx --report json
   },
   "byRule": {
     "HID-001": 1
+  },
+  "byDirectory": {
+    ".": {
+      "files": 1,
+      "clean": 0,
+      "error": 0,
+      "warn": 1,
+      "info": 0
+    }
   },
   "rules": [
     {
@@ -175,14 +195,29 @@ node cli.mjs audit examples/audit-samples/hidden-sheet.xlsx --report json
       "title": "隐藏幻灯片"
     },
     {
+      "id": "HID-003",
+      "severity": "warn",
+      "title": "隐藏工作表行或列"
+    },
+    {
       "id": "LNK-001",
       "severity": "warn",
       "title": "外部链接"
     },
     {
+      "id": "LNK-002",
+      "severity": "warn",
+      "title": "外部链接指向本机路径"
+    },
+    {
       "id": "MACRO-001",
       "severity": "warn",
       "title": "宏或启用宏的格式"
+    },
+    {
+      "id": "MACRO-002",
+      "severity": "error",
+      "title": "无宏扩展名与宏内容不符"
     },
     {
       "id": "EMB-001",
@@ -242,7 +277,7 @@ node cli.mjs audit examples/audit-samples --report md
 ```markdown
 # OOXML 文档合规体检报告
 
-- 扫描路径：D:\\开发\\\_work\\dsh-aigc-label\\examples\\audit-samples
+- 扫描路径：.
 - 扫描时间：2026-12-08T17:46:12.082Z
 - 结论：**未通过（fail-on: error）**
 - 文件：4 份，其中 1 份没有 finding
@@ -251,8 +286,8 @@ node cli.mjs audit examples/audit-samples --report md
 
 | 级别 | 文件数（按最高级别归类） | Finding 数 |
 | --- | ---: | ---: |
-| error | 1 | 1 |
-| warn | 2 | 6 |
+| error | 2 | 2 |
+| warn | 1 | 6 |
 | info | 0 | 0 |
 
 ## 规则命中
@@ -266,6 +301,7 @@ node cli.mjs audit examples/audit-samples --report md
 | HID-001 | warn | 隐藏工作表 | 1 |
 | LNK-001 | warn | 外部链接 | 1 |
 | MACRO-001 | warn | 宏或启用宏的格式 | 1 |
+| MACRO-002 | error | 无宏扩展名与宏内容不符 | 1 |
 
 ## 逐文件明细
 
@@ -288,6 +324,7 @@ node cli.mjs audit examples/audit-samples --report md
 ### macro-deck.pptx（complete）
 
 - [warn] MACRO-001 宏或启用宏的格式：ppt/vbaProject.bin，\[Content\_Types\].xml
+- [error] MACRO-002 无宏扩展名与宏内容不符：.pptx 含宏信号：ppt/vbaProject.bin，\[Content\_Types\].xml
 
 ## 边界声明
 

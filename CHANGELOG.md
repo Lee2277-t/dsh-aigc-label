@@ -2,6 +2,17 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。日期按 UTC 记录。
 
+## 1.4.0 — 2026-12-09
+
+### Added
+
+- CLI 体检可将自包含 HTML 报告输出到 stdout 或写入 `.html` 文件。报告含目录汇总、可折叠明细和本地筛选。
+- 体检规则增至 17 条，新增本机外链（`LNK-002`）、隐藏工作表行列（`HID-003`）及无宏扩展名与宏内容不符（`MACRO-002`）。
+
+### Changed
+
+- 体检 JSON 升级为 `audit-2`，新增 `byDirectory`，并以 `.` 表示扫描根路径。文件路径仍为相对路径。
+
 ## 1.3.0 — 2026-12-09
 
 ### Added
