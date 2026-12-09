@@ -27,11 +27,11 @@ dsh plugin add github:Lee2277-t/dsh-aigc-label
 **2. 扫一个交付目录**（在 DSH 对话里让模型调用工具）
 
 ```
-aigc_label_check({ path: "D:\\deliverables" })
+aigc_label_check({ path: "D:\\交付物" })
 ```
 
 ```
-aigc_label_check D:\deliverables
+aigc_label_check D:\交付物
 4 个 OOXML 文件 · 带完整标识 1 · 不完整 1 · 无标识 1 · 读不了 1
 
 ## 明细
@@ -43,14 +43,14 @@ aigc_label_check D:\deliverables
 **3. 按需写入**（`producer` 用你在备案链路拿到的 27 位编码，插件不内置任何人的）
 
 ```
-aigc_label_write({ path: "D:\\deliverables", producer: "<你的 27 位编码>" })
+aigc_label_write({ path: "D:\\交付物", producer: "<你的 27 位编码>" })
 ```
 
 写完自动读回校验，不一致就报失败。不想装插件、要在 CI 里跑，用命令行：
 
 ```
-node cli.mjs check D:\deliverables --report json
-node cli.mjs check D:\deliverables --report md    # 可直接贴进合规记录的 Markdown
+node cli.mjs check D:\交付物 --report json
+node cli.mjs check D:\交付物 --report md    # 可直接贴进合规记录的 Markdown
 # 退出码：0 全部完整 · 1 有无标识 / 不完整 / 读不了 · 2 用法或路径错误
 ```
 
